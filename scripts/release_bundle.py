@@ -1,65 +1,97 @@
-#!/usr/bin/env python3
-"""Create portable release bundles under dist/."""
+"""Create portable, allowlisted CLI bundles. Does not publish anything."""
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
+import sys
 import tarfile
-import tomllib
 import zipfile
 from pathlib import Path
 
-EXCLUDES = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", "dist"}
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from argus import __version__
+
+MODULES = ("__init__.py", "__main__.py", "inspector.py", "runtime.py")
+FILES = (
+    "LICENSE",
+    "README.md",
+    "main.py",
+    "pyproject.toml",
+    "uv.lock",
+    "examples/response.md",
+    "examples/incomplete.md",
+    "tests/test_inspect.py",
+    "tests/test_markdown.py",
+    "tests/test_bundles.py",
+    "Dockerfile",
+    "docker-compose.yml",
+    ".dockerignore",
+    "Makefile",
+    "scripts/release_bundle.py",
+) + tuple("src/argus/" + name for name in MODULES)
 
 
-def is_excluded(path: Path, root: Path) -> bool:
-    parts = path.relative_to(root).parts
-    return any(part in EXCLUDES for part in parts)
+def write_zip(target: Path, entries: dict[str, bytes]):
+    with zipfile.ZipFile(target, "w") as z:
+        for name, content in sorted(entries.items()):
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            z.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
 
 
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def build(output: Path, root: Path = ROOT):
+    files = {}
+    for name in FILES:
+        source = root / name
+        if (
+            not source.is_file()
+            or source.is_symlink()
+            or not source.resolve().is_relative_to(root.resolve())
+        ):
+            raise ValueError(f"missing or invalid distribution file: {name}")
+        files[name] = source.read_bytes()
 
-
-def main() -> None:
-    root = Path(__file__).resolve().parents[1]
-    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    name = pyproject["project"]["name"]
-    version = pyproject["project"]["version"]
-
-    dist = root / "dist"
-    dist.mkdir(parents=True, exist_ok=True)
-
-    base = f"{name}-{version}"
-    tar_path = dist / f"{base}.tar.gz"
-    zip_path = dist / f"{base}.zip"
-
-    with tarfile.open(tar_path, "w:gz") as tar:
-        for p in root.rglob("*"):
-            if p.is_dir() or is_excluded(p, root):
-                continue
-            tar.add(p, arcname=f"{base}/{p.relative_to(root)}")
-
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for p in root.rglob("*"):
-            if p.is_dir() or is_excluded(p, root):
-                continue
-            zf.write(p, arcname=f"{base}/{p.relative_to(root)}")
-
-    checksum = dist / f"{base}.sha256"
-    checksum.write_text(
-        f"{sha256_of(tar_path)}  {tar_path.name}\n{sha256_of(zip_path)}  {zip_path.name}\n",
-        encoding="utf-8",
+    output.mkdir(exist_ok=True, parents=True)
+    name = f"argus-inspect-{__version__}"
+    portable = output / f"{name}.pyz"
+    zip_path = output / f"{name}.zip"
+    tar_path = output / f"{name}.tar.gz"
+    sources = {name + "/" + k: v for k, v in files.items()}
+    write_zip(zip_path, sources)
+    modules = {"argus/" + k: files["src/argus/" + k] for k in MODULES}
+    write_zip(
+        portable,
+        {
+            **modules,
+            "__main__.py": b"from argus.runtime import main\nmain()\n",
+            "LICENSE": files["LICENSE"],
+        },
     )
+    with (
+        tar_path.open("wb") as stream,
+        gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0) as compressed,
+        tarfile.open(mode="w", fileobj=compressed) as bundle,
+    ):
+        for path, body in sorted(sources.items()):
+            info = tarfile.TarInfo(path)
+            info.size = len(body)
+            bundle.addfile(info, io.BytesIO(body))
 
-    print(f"Created: {tar_path}")
-    print(f"Created: {zip_path}")
-    print(f"Created: {checksum}")
+    items = (portable, zip_path, tar_path)
+    checksums = output / (name + ".sha256")
+    checksums.write_bytes(
+        "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in items).encode(
+            "ascii"
+        )
+    )
+    return (*items, checksums)
 
 
 if __name__ == "__main__":
-    main()
+    for artifact in build(ROOT / "dist"):
+        print(artifact.name)

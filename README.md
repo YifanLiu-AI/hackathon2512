@@ -1,169 +1,70 @@
-<div align="center">
+# Argus · 离线检查 Markdown 代码块
 
-# Argus Dual-Agent System
+[![CI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml) [![Windows CLI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml) [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-306998)](pyproject.toml) [![MIT](https://img.shields.io/badge/license-MIT-087f73)](LICENSE)
 
-面向复杂自动化任务的双 Agent 执行框架
+检查一份模型回复里有几段代码、分别是什么语言、是否漏了闭合围栏。输入是 Markdown，输出是 JSON 或 Markdown 表格。检查器逐行读取，不执行或打印代码正文，无需模型、桌面权限或第三方运行依赖。
 
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![Architecture](https://img.shields.io/badge/architecture-Dual%20Agent-black.svg)](#系统架构)
-[![Runtime](https://img.shields.io/badge/runtime-LiteLLM%20%2B%20Tools-5A45FF.svg)](https://github.com/BerriAI/litellm)
-[![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF.svg)](https://github.com/sudo-yf/hackathon2512/actions)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[正常样例](examples/response.md) · [异常样例](examples/incomplete.md) · [扫描逻辑](src/argus/inspector.py) · [测试](tests/test_markdown.py) · [历史原型](https://github.com/YifanLiu-AI/hackathon2512/releases/tag/v1.2.0)
 
-</div>
+## 先跑一个文件
 
-## 项目简介
+在仓库根目录使用 Python 3.10 或更新版本。
 
-Argus 通过 `GUI Agent` 与 `Code Agent` 双路协同执行任务：
+~~~bash
+python main.py --inspect examples/response.md
+~~~
 
-- `GUI Agent` 负责屏幕理解、界面操作与流程执行
-- `Code Agent` 负责代码分析、脚本执行与逻辑推理
-- `Smart Router` 根据任务类型、执行结果与失败信号做动态路由与兜底切换
+~~~json
+{"count": 2, "blocks": [{"language": "python", "lines": 2}, {"language": "bash", "lines": 1}]}
+~~~
 
-项目面向阿里 Agent 挑战赛与 Gemini Hackathon 场景，支持 GUI 与 CLI 双运行模式。
+把 `--inspect` 后的路径换成 `-` 即可从标准输入读取。下面这条命令适合在终端或自动化流程中使用。
 
-## 核心能力
+~~~bash
+python main.py --inspect - --strict --format markdown < examples/response.md
+~~~
 
-- Dual-Agent 协同执行（GUI + Code）
-- 自动路由与失败回退策略
-- Tool Calling 工具体系（screen / window / mouse / keyboard / code）
-- Agent Memory 上下文记忆
-- GUI 可视化模式 + CLI 批处理模式
-- 标准工程化能力（uv / Docker / lint / test / CI）
+| Start | Language | Lines |
+|---:|---|---:|
+| 3 | `python` | 2 |
+| 8 | `bash` | 1 |
 
-## 系统架构
+## 检查不完整的回答
 
-```mermaid
-graph TD
-    User[用户任务] --> Router[Smart Router]
-    Router -->|GUI任务| GUIAgent[GUI Agent]
-    Router -->|Code任务| CodeAgent[Code Agent]
-    GUIAgent --> Tools[Tool Runtime]
-    CodeAgent --> Tools
-    Tools --> Desktop[Desktop APIs]
-    Tools --> Exec[Code Execution]
-    GUIAgent --> Memory[Agent Memory]
-    CodeAgent --> Memory
-    Router --> Fallback[Fallback Strategy]
-```
+~~~bash
+python main.py --inspect examples/incomplete.md --strict
+~~~
 
-## 快速开始
+~~~json
+{"count": 0, "blocks": [], "issues": [{"line": 3, "code": "unclosed-fence"}]}
+~~~
 
-### 1. 安装依赖
+严格模式下，此例的退出码为 1。定位从 1 开始，行号指向开头的围栏。普通模式只汇总已闭合的块。
 
-```bash
-uv sync
-cp .env.example .env
-```
+| 退出码 | 含义 |
+|---:|---|
+| 0 | 完成检查。普通模式下没有代码块也返回 0。 |
+| 1 | 严格模式发现没有代码块、围栏未闭合、块为空或语言标记缺失、无效。 |
+| 2 | 输入文件不可读、UTF-8 编码损坏或参数不合法。 |
 
-### 2. 配置模型环境变量
+支持最多三个前导空格、至少三个连续反引号或波浪号。结束围栏需使用同一字符，长度不短于开头。块内空行计入行数。只取信息行的第一个标记作为语言，限定为 1 至 64 个英数字或常用语言名符号，其他情况归为 `text`。不支持列表、引用容器中的全部 Markdown 语法。报告会包含语言标记，请勿把个人信息写进该字段。
 
-至少配置以下变量：
+## 开发、打包与容器
 
-- `GUIAgent_MODEL`
-- `GUIAgent_API_KEY`
-- `CodeAgent_MODEL`
-- `CodeAgent_API_KEY`
+~~~bash
+uv sync --locked
+uv run --locked argus-inspect --doctor
+uv run --locked python -m pytest -q
+uv build --wheel
+uv run --locked python scripts/release_bundle.py
+~~~
 
-可选：
+`--doctor` 使用内置文本自检。无参数显示帮助。构建后可用 `python dist/argus-inspect-2.0.0.dev0.pyz --doctor` 单文件运行。两个源码包和 pyz 的 SHA-256 记录在同目录。归档使用文件白名单，工作目录中的私人文档和旧原型模块不会进入发行包。
 
-- `GUIAgent_API_BASE`
-- `CodeAgent_API_BASE`
+已安装 Docker Compose 时，可用 `docker compose build argus` 和 `docker compose run --rm argus` 运行容器内置样例。运行阶段使用只读文件系统，禁用网络，不挂载宿主目录。
 
-### 3. 运行方式
+## 从旧版迁移
 
-GUI 模式：
+这是 `2.0.0.dev0` 开发版本。原来的桌面助手保留在 [v1.2.0](https://github.com/YifanLiu-AI/hackathon2512/tree/v1.2.0) 和仓库历史源码中。新命令停止接收 `--task` 与 `--force`，不启动 GUI 或调用旧路由器。旧版下载不包含当前检查器。
 
-```bash
-uv run python main.py
-```
-
-CLI 模式：
-
-```bash
-uv run python main.py --task "打开浏览器并搜索 GitHub"
-```
-
-强制指定 Agent：
-
-```bash
-uv run python main.py --task "分析当前目录代码结构" --force code
-```
-
-### 4. 质量检查
-
-```bash
-make lint
-make test
-make check
-```
-
-### 5. 运行前自检
-
-```bash
-make doctor
-```
-
-## 容器部署
-
-构建镜像：
-
-```bash
-make docker-build
-```
-
-运行容器（CLI 示例）：
-
-```bash
-make docker-run
-```
-
-或 Compose：
-
-```bash
-docker compose run --rm argus
-```
-
-## 环境变量
-
-| 变量名 | 必填 | 说明 |
-|---|---|---|
-| `GUIAgent_MODEL` | 是 | GUI Agent 模型名 |
-| `GUIAgent_API_BASE` | 否 | GUI Agent API Base |
-| `GUIAgent_API_KEY` | 是 | GUI Agent API Key |
-| `CodeAgent_MODEL` | 是 | Code Agent 模型名 |
-| `CodeAgent_API_BASE` | 否 | Code Agent API Base |
-| `CodeAgent_API_KEY` | 是 | Code Agent API Key |
-
-## 目录结构
-
-```text
-hackathon2512/
-├── main.py
-├── src/argus/
-│   ├── runtime.py
-│   ├── bootstrap.py
-│   ├── config.py
-│   ├── agents/
-│   ├── tools/
-│   └── ui/
-├── tests/
-├── Dockerfile
-├── docker-compose.yml
-├── Makefile
-├── pyproject.toml
-└── LICENSE
-```
-
-## 参考项目
-
-- [AutoGen](https://github.com/microsoft/autogen)
-- [LangGraph](https://github.com/langchain-ai/langgraph)
-- [Open Interpreter](https://github.com/OpenInterpreter/open-interpreter)
-- [LiteLLM](https://github.com/BerriAI/litellm)
-
-## 发布打包
-
-```bash
-make release-bundle
-```
+欢迎提交最小脱敏样例、Python 版本、期望输出与实际退出码。历史设计参考 [AutoGen](https://github.com/microsoft/autogen)、[LangGraph](https://github.com/langchain-ai/langgraph)、[Open Interpreter](https://github.com/OpenInterpreter/open-interpreter) 和 [LiteLLM](https://github.com/BerriAI/litellm)。本仓库采用 [MIT](LICENSE)。
