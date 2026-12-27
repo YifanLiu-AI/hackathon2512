@@ -28,6 +28,8 @@ jobs:
           uv build --wheel
           python -m pip install --no-deps dist/*.whl
           argus-inspect --doctor
+          argus-inspect examples --format json | python -c 'import sys,json; assert json.load(sys.stdin)["summary"]["issues"] == 1'
+          python -I -S dist/*.pyz examples --format markdown
           python -I -S dist/*.pyz --inspect examples/response.md --strict
           cd dist && sha256sum -c *.sha256
   container:
@@ -42,4 +44,5 @@ jobs:
           docker compose config --quiet
           docker compose build argus
           docker compose run --rm -T argus
+          docker compose run --rm -T argus examples --strict
           docker run --rm -i --read-only --network none argus-inspect:local --inspect - --strict < examples/response.md

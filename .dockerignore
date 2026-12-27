@@ -8,4 +8,5 @@
 !src/argus/__init__.py
 !src/argus/__main__.py
 !src/argus/inspector.py
+!src/argus/folder.py
 !src/argus/runtime.py

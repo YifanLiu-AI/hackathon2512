@@ -7,7 +7,7 @@ lint:
 	uv run --locked ruff check main.py src tests scripts
 
 format:
-	uv run --locked ruff format src/argus/inspector.py src/argus/runtime.py tests/test_inspect.py tests/test_markdown.py tests/test_bundles.py scripts/release_bundle.py
+	uv run --locked ruff format src/argus/folder.py tests/test_folder.py src/argus/inspector.py src/argus/runtime.py tests/test_inspect.py tests/test_markdown.py tests/test_bundles.py scripts/release_bundle.py
 
 test:
 	uv run --locked python -m pytest -q

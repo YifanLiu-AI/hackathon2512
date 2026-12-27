@@ -24,6 +24,7 @@ dev = ["pytest==8.4.2", "ruff==0.17.8"]
 only-include = [
   "src/argus/__init__.py",
   "src/argus/__main__.py",
+  "src/argus/folder.py",
   "src/argus/inspector.py",
   "src/argus/runtime.py",
 ]
@@ -32,9 +33,10 @@ sources = ["src"]
 [tool.hatch.build.targets.sdist]
 include = [
   "/src/argus/__init__.py", "/src/argus/__main__.py",
-  "/src/argus/inspector.py", "/src/argus/runtime.py",
+  "/src/argus/folder.py", "/src/argus/inspector.py", "/src/argus/runtime.py",
   "/main.py", "/pyproject.toml", "/README.md", "/LICENSE", "/examples/response.md",
   "/uv.lock", "/examples/incomplete.md", "/tests/test_inspect.py",
+  "/docs/PRD.md", "/tests/test_folder.py",
   "/tests/test_markdown.py", "/tests/test_bundles.py", "/scripts/release_bundle.py",
   "/Dockerfile", "/docker-compose.yml", "/.dockerignore", "/Makefile",
 ]

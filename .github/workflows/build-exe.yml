@@ -21,3 +21,4 @@ jobs:
       - run: dist/argus-inspect.exe --doctor
       - run: dist/argus-inspect.exe --inspect examples/response.md --strict
       - run: dist/argus-inspect.exe examples/response.md
+      - run: dist/argus-inspect.exe examples --format json

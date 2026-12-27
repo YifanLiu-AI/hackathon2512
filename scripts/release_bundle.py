@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from argus import __version__
 
-MODULES = ("__init__.py", "__main__.py", "inspector.py", "runtime.py")
+MODULES = ("__init__.py", "__main__.py", "folder.py", "inspector.py", "runtime.py")
 FILES = (
     "LICENSE",
     "README.md",
@@ -24,6 +24,8 @@ FILES = (
     "uv.lock",
     "examples/response.md",
     "examples/incomplete.md",
+    "docs/PRD.md",
+    "tests/test_folder.py",
     "tests/test_inspect.py",
     "tests/test_markdown.py",
     "tests/test_bundles.py",
