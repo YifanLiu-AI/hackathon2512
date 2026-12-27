@@ -1,169 +1,41 @@
-<div align="center">
+# Argus · 离线检查 Agent 输出
 
-# Argus Dual-Agent System
+[![CI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-306998)](pyproject.toml) [![MIT](https://img.shields.io/badge/license-MIT-087f73)](LICENSE) [![历史发行版](https://img.shields.io/badge/archive-v1.2.0-686868)](https://github.com/YifanLiu-AI/hackathon2512/releases/tag/v1.2.0)
 
-面向复杂自动化任务的双 Agent 执行框架
+一个黑客松项目留下的可复现实验。给 Argus 一份 Markdown 回复，它会列出围栏代码块的语言和行数。可以用它检查生成结果的结构，无需启动桌面、提供 API 密钥或执行回复中的脚本。
 
-[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
-[![Architecture](https://img.shields.io/badge/architecture-Dual%20Agent-black.svg)](#系统架构)
-[![Runtime](https://img.shields.io/badge/runtime-LiteLLM%20%2B%20Tools-5A45FF.svg)](https://github.com/BerriAI/litellm)
-[![CI](https://img.shields.io/badge/CI-GitHub_Actions-2088FF.svg)](https://github.com/sudo-yf/hackathon2512/actions)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+## 用仓库自带的例子试一次
 
-</div>
-
-## 项目简介
-
-Argus 通过 `GUI Agent` 与 `Code Agent` 双路协同执行任务：
-
-- `GUI Agent` 负责屏幕理解、界面操作与流程执行
-- `Code Agent` 负责代码分析、脚本执行与逻辑推理
-- `Smart Router` 根据任务类型、执行结果与失败信号做动态路由与兜底切换
-
-项目面向阿里 Agent 挑战赛与 Gemini Hackathon 场景，支持 GUI 与 CLI 双运行模式。
-
-## 核心能力
-
-- Dual-Agent 协同执行（GUI + Code）
-- 自动路由与失败回退策略
-- Tool Calling 工具体系（screen / window / mouse / keyboard / code）
-- Agent Memory 上下文记忆
-- GUI 可视化模式 + CLI 批处理模式
-- 标准工程化能力（uv / Docker / lint / test / CI）
-
-## 系统架构
-
-```mermaid
-graph TD
-    User[用户任务] --> Router[Smart Router]
-    Router -->|GUI任务| GUIAgent[GUI Agent]
-    Router -->|Code任务| CodeAgent[Code Agent]
-    GUIAgent --> Tools[Tool Runtime]
-    CodeAgent --> Tools
-    Tools --> Desktop[Desktop APIs]
-    Tools --> Exec[Code Execution]
-    GUIAgent --> Memory[Agent Memory]
-    CodeAgent --> Memory
-    Router --> Fallback[Fallback Strategy]
-```
-
-## 快速开始
-
-### 1. 安装依赖
+在仓库根目录使用 Python 3.10 或更高版本。以下命令适用于当前源码；旧版 v1.2.0 没有 `--inspect`。
 
 ```bash
-uv sync
-cp .env.example .env
+python main.py --inspect examples/response.md
 ```
 
-### 2. 配置模型环境变量
+```json
+{"count": 2, "blocks": [{"language": "python", "lines": 2}, {"language": "bash", "lines": 1}]}
+```
 
-至少配置以下变量：
+[输入样例](examples/response.md) → [代码块解析](src/argus/agents/code_agent/code_parser.py) → [命令行摘要](src/argus/runtime.py) → [回归测试](tests/test_inspect.py)
 
-- `GUIAgent_MODEL`
-- `GUIAgent_API_KEY`
-- `CodeAgent_MODEL`
-- `CodeAgent_API_KEY`
+- 输入为 UTF-8 文本，使用独立行的三反引号围栏。未注明语言时返回 `text`。当前解析器只处理这一子集，不保证覆盖完整的 Markdown 语法。
+- 没有匹配时正常返回空数组。路径错误、编码错误或混用运行模式时退出码为 2。
+- 直接运行 `python main.py` 只显示帮助。检查模式输出结构信息，不回显代码正文。
 
-可选：
-
-- `GUIAgent_API_BASE`
-- `CodeAgent_API_BASE`
-
-### 3. 运行方式
-
-GUI 模式：
+## 复现自动化测试
 
 ```bash
-uv run python main.py
+uv run --no-project --python 3.11 --with pytest==8.4.2 python -m pytest -q
 ```
 
-CLI 模式：
+套件覆盖解析器、参数验证、配置诊断、默认入口和只读检查路径。它不会发送模型请求。使用 `--no-project` 可以跳过历史桌面依赖。
 
-```bash
-uv run python main.py --task "打开浏览器并搜索 GitHub"
-```
+## 原型的范围
 
-强制指定 Agent：
+最初的 [路由器](src/argus/agents/smart_router.py) 在代码和界面两类执行器之间分配任务。仓库保留这些研究代码与 [历史发行包](https://github.com/YifanLiu-AI/hackathon2512/releases)，当前维护重点是可离线验证的 CLI。历史 `--task` 路径可执行本地操作和访问外部服务，不能用作不可信代码的沙箱。检查器不进入该路径。
 
-```bash
-uv run python main.py --task "分析当前目录代码结构" --force code
-```
+`python main.py --doctor` 仅检查原型所需的环境配置；未配置提供商时返回 1，不影响离线检查。报告问题请附上 Python 版本、最小脱敏 Markdown 和预期 JSON。不要附密钥、聊天记录或桌面截图。
 
-### 4. 质量检查
+## 致谢与许可
 
-```bash
-make lint
-make test
-make check
-```
-
-### 5. 运行前自检
-
-```bash
-make doctor
-```
-
-## 容器部署
-
-构建镜像：
-
-```bash
-make docker-build
-```
-
-运行容器（CLI 示例）：
-
-```bash
-make docker-run
-```
-
-或 Compose：
-
-```bash
-docker compose run --rm argus
-```
-
-## 环境变量
-
-| 变量名 | 必填 | 说明 |
-|---|---|---|
-| `GUIAgent_MODEL` | 是 | GUI Agent 模型名 |
-| `GUIAgent_API_BASE` | 否 | GUI Agent API Base |
-| `GUIAgent_API_KEY` | 是 | GUI Agent API Key |
-| `CodeAgent_MODEL` | 是 | Code Agent 模型名 |
-| `CodeAgent_API_BASE` | 否 | Code Agent API Base |
-| `CodeAgent_API_KEY` | 是 | Code Agent API Key |
-
-## 目录结构
-
-```text
-hackathon2512/
-├── main.py
-├── src/argus/
-│   ├── runtime.py
-│   ├── bootstrap.py
-│   ├── config.py
-│   ├── agents/
-│   ├── tools/
-│   └── ui/
-├── tests/
-├── Dockerfile
-├── docker-compose.yml
-├── Makefile
-├── pyproject.toml
-└── LICENSE
-```
-
-## 参考项目
-
-- [AutoGen](https://github.com/microsoft/autogen)
-- [LangGraph](https://github.com/langchain-ai/langgraph)
-- [Open Interpreter](https://github.com/OpenInterpreter/open-interpreter)
-- [LiteLLM](https://github.com/BerriAI/litellm)
-
-## 发布打包
-
-```bash
-make release-bundle
-```
+设计参考 [AutoGen](https://github.com/microsoft/autogen)、[LangGraph](https://github.com/langchain-ai/langgraph)、[Open Interpreter](https://github.com/OpenInterpreter/open-interpreter) 和 [LiteLLM](https://github.com/BerriAI/litellm)。本仓库按 [MIT](LICENSE) 许可发布。
