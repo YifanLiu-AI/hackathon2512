@@ -1,41 +1,70 @@
-# Argus · 离线检查 Agent 输出
+# Argus · 离线检查 Markdown 代码块
 
-[![CI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-3.10%2B-306998)](pyproject.toml) [![MIT](https://img.shields.io/badge/license-MIT-087f73)](LICENSE) [![历史发行版](https://img.shields.io/badge/archive-v1.2.0-686868)](https://github.com/YifanLiu-AI/hackathon2512/releases/tag/v1.2.0)
+[![CI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml) [![Windows CLI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml) [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-306998)](pyproject.toml) [![MIT](https://img.shields.io/badge/license-MIT-087f73)](LICENSE)
 
-一个黑客松项目留下的可复现实验。给 Argus 一份 Markdown 回复，它会列出围栏代码块的语言和行数。可以用它检查生成结果的结构，无需启动桌面、提供 API 密钥或执行回复中的脚本。
+检查一份模型回复里有几段代码、分别是什么语言、是否漏了闭合围栏。输入是 Markdown，输出是 JSON 或 Markdown 表格。检查器逐行读取，不执行或打印代码正文，无需模型、桌面权限或第三方运行依赖。
 
-## 用仓库自带的例子试一次
+[正常样例](examples/response.md) · [异常样例](examples/incomplete.md) · [扫描逻辑](src/argus/inspector.py) · [测试](tests/test_markdown.py) · [历史原型](https://github.com/YifanLiu-AI/hackathon2512/releases/tag/v1.2.0)
 
-在仓库根目录使用 Python 3.10 或更高版本。以下命令适用于当前源码；旧版 v1.2.0 没有 `--inspect`。
+## 先跑一个文件
 
-```bash
+在仓库根目录使用 Python 3.10 或更新版本。
+
+~~~bash
 python main.py --inspect examples/response.md
-```
+~~~
 
-```json
+~~~json
 {"count": 2, "blocks": [{"language": "python", "lines": 2}, {"language": "bash", "lines": 1}]}
-```
+~~~
 
-[输入样例](examples/response.md) → [代码块解析](src/argus/agents/code_agent/code_parser.py) → [命令行摘要](src/argus/runtime.py) → [回归测试](tests/test_inspect.py)
+把 `--inspect` 后的路径换成 `-` 即可从标准输入读取。下面这条命令适合在终端或自动化流程中使用。
 
-- 输入为 UTF-8 文本，使用独立行的三反引号围栏。未注明语言时返回 `text`。当前解析器只处理这一子集，不保证覆盖完整的 Markdown 语法。
-- 没有匹配时正常返回空数组。路径错误、编码错误或混用运行模式时退出码为 2。
-- 直接运行 `python main.py` 只显示帮助。检查模式输出结构信息，不回显代码正文。
+~~~bash
+python main.py --inspect - --strict --format markdown < examples/response.md
+~~~
 
-## 复现自动化测试
+| Start | Language | Lines |
+|---:|---|---:|
+| 3 | `python` | 2 |
+| 8 | `bash` | 1 |
 
-```bash
-uv run --no-project --python 3.11 --with pytest==8.4.2 python -m pytest -q
-```
+## 检查不完整的回答
 
-套件覆盖解析器、参数验证、配置诊断、默认入口和只读检查路径。它不会发送模型请求。使用 `--no-project` 可以跳过历史桌面依赖。
+~~~bash
+python main.py --inspect examples/incomplete.md --strict
+~~~
 
-## 原型的范围
+~~~json
+{"count": 0, "blocks": [], "issues": [{"line": 3, "code": "unclosed-fence"}]}
+~~~
 
-最初的 [路由器](src/argus/agents/smart_router.py) 在代码和界面两类执行器之间分配任务。仓库保留这些研究代码与 [历史发行包](https://github.com/YifanLiu-AI/hackathon2512/releases)，当前维护重点是可离线验证的 CLI。历史 `--task` 路径可执行本地操作和访问外部服务，不能用作不可信代码的沙箱。检查器不进入该路径。
+严格模式下，此例的退出码为 1。定位从 1 开始，行号指向开头的围栏。普通模式只汇总已闭合的块。
 
-`python main.py --doctor` 仅检查原型所需的环境配置；未配置提供商时返回 1，不影响离线检查。报告问题请附上 Python 版本、最小脱敏 Markdown 和预期 JSON。不要附密钥、聊天记录或桌面截图。
+| 退出码 | 含义 |
+|---:|---|
+| 0 | 完成检查。普通模式下没有代码块也返回 0。 |
+| 1 | 严格模式发现没有代码块、围栏未闭合、块为空或语言标记缺失、无效。 |
+| 2 | 输入文件不可读、UTF-8 编码损坏或参数不合法。 |
 
-## 致谢与许可
+支持最多三个前导空格、至少三个连续反引号或波浪号。结束围栏需使用同一字符，长度不短于开头。块内空行计入行数。只取信息行的第一个标记作为语言，限定为 1 至 64 个英数字或常用语言名符号，其他情况归为 `text`。不支持列表、引用容器中的全部 Markdown 语法。报告会包含语言标记，请勿把个人信息写进该字段。
 
-设计参考 [AutoGen](https://github.com/microsoft/autogen)、[LangGraph](https://github.com/langchain-ai/langgraph)、[Open Interpreter](https://github.com/OpenInterpreter/open-interpreter) 和 [LiteLLM](https://github.com/BerriAI/litellm)。本仓库按 [MIT](LICENSE) 许可发布。
+## 开发、打包与容器
+
+~~~bash
+uv sync --locked
+uv run --locked argus-inspect --doctor
+uv run --locked python -m pytest -q
+uv build --wheel
+uv run --locked python scripts/release_bundle.py
+~~~
+
+`--doctor` 使用内置文本自检。无参数显示帮助。构建后可用 `python dist/argus-inspect-2.0.0.dev0.pyz --doctor` 单文件运行。两个源码包和 pyz 的 SHA-256 记录在同目录。归档使用文件白名单，工作目录中的私人文档和旧原型模块不会进入发行包。
+
+已安装 Docker Compose 时，可用 `docker compose build argus` 和 `docker compose run --rm argus` 运行容器内置样例。运行阶段使用只读文件系统，禁用网络，不挂载宿主目录。
+
+## 从旧版迁移
+
+这是 `2.0.0.dev0` 开发版本。原来的桌面助手保留在 [v1.2.0](https://github.com/YifanLiu-AI/hackathon2512/tree/v1.2.0) 和仓库历史源码中。新命令停止接收 `--task` 与 `--force`，不启动 GUI 或调用旧路由器。旧版下载不包含当前检查器。
+
+欢迎提交最小脱敏样例、Python 版本、期望输出与实际退出码。历史设计参考 [AutoGen](https://github.com/microsoft/autogen)、[LangGraph](https://github.com/langchain-ai/langgraph)、[Open Interpreter](https://github.com/OpenInterpreter/open-interpreter) 和 [LiteLLM](https://github.com/BerriAI/litellm)。本仓库采用 [MIT](LICENSE)。

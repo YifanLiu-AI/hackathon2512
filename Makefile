@@ -1,33 +1,33 @@
 .PHONY: sync lint format test check run run-cli doctor docker-build docker-run release-bundle
 
 sync:
-	uv sync
+	uv sync --locked
 
 lint:
-	uv run ruff check main.py src tests
+	uv run --locked ruff check main.py src tests scripts
 
 format:
-	uv run ruff format main.py src tests
+	uv run --locked ruff format src/argus/inspector.py src/argus/runtime.py tests/test_inspect.py tests/test_markdown.py tests/test_bundles.py scripts/release_bundle.py
 
 test:
-	uv run pytest -q
+	uv run --locked python -m pytest -q
 
 check: lint test
 
 run:
-	uv run python main.py
+	uv run --locked argus-inspect --help
 
 run-cli:
-	uv run python main.py --task "输出当前环境检查结果"
+	uv run --locked argus-inspect --inspect examples/response.md --strict
 
 doctor:
-	uv run python main.py --doctor
+	uv run --locked argus-inspect --doctor
 
 docker-build:
-	docker build -t argus-dual-agent:latest .
+	docker compose build argus
 
 docker-run:
 	docker compose run --rm argus
 
 release-bundle:
-	python3 scripts/release_bundle.py
+	uv run --locked python scripts/release_bundle.py

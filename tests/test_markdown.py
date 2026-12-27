@@ -1,0 +1,79 @@
+import io
+import json
+import sys
+
+import pytest
+
+from argus.inspector import Block, Finding, inspect
+from argus.runtime import main
+
+
+def test_long_fence_preserves_shorter_lines():
+    blocks, issues = inspect(["````c++ title", "```", "body", "`````"])
+    assert blocks == [Block("c++", 2, 1)]
+    assert issues == []
+
+
+def test_inline_code_and_deep_indent_do_not_open():
+    blocks, issues = inspect(["See ```example``` here", "    ```ignored", "    ```"])
+    assert not blocks
+    assert issues == [Finding(1, "no-blocks")]
+
+
+def test_bom_crlf_and_details():
+    lines = ["\ufeff  ~~~c# title=redacted\r\n", "one\r\n", "\r\n", "   ~~~~ \t\r\n"]
+    assert inspect(lines) == ([Block("c#", 2, 1)], [])
+
+
+def test_matching_marker_required():
+    assert inspect(["~~~c", "```", "~~~"]) == ([Block("c", 1, 1)], [])
+
+
+def test_empty_not_merged_with_next_block():
+    blocks, issues = inspect(["```", "```", "~~~bash", "x", "~~~"])
+    assert blocks == [Block("text", 0, 1), Block("bash", 1, 3)]
+    assert issues == [Finding(1, "missing-language"), Finding(1, "empty-block")]
+
+
+def test_strict_reports_opening_line_without_body(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("intro\n~~~python\nprivate contents\n"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--strict", "--inspect", "-"])
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out) == {
+        "count": 0,
+        "blocks": [],
+        "issues": [{"line": 2, "code": "unclosed-fence"}],
+    }
+
+
+def test_bad_label_is_not_echoed(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("~~~<img>\nprivate\n~~~"))
+    with pytest.raises(SystemExit) as exc:
+        main(["--inspect", "-", "--format", "markdown", "--strict"])
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "| 1 | `text` | 1 |" in out
+    assert "invalid-language" in out and "private" not in out and "<img>" not in out
+
+
+def test_invalid_file_encoding(tmp_path):
+    f = tmp_path / "bad.md"
+    f.write_bytes(b"\xff")
+    with pytest.raises(SystemExit) as exc:
+        main(["--inspect", str(f)])
+    assert exc.value.code == 2
+
+
+def test_doctor_without_providers(capsys):
+    main(["--doctor"])
+    assert json.loads(capsys.readouterr().out)["ok"]
+
+
+@pytest.mark.parametrize("args", [["--strict"], ["--force", "gui"], ["--task", "anything"]])
+def test_offline_only(args):
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    assert "argus.ui.app" not in sys.modules
+    assert "argus.agents.smart_router" not in sys.modules
