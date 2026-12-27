@@ -1,70 +1,68 @@
-# Argus · 离线检查 Markdown 代码块
+# Argus
+
+**把 AI 的回答贴进 Markdown 后，后半篇文章都变成了代码？** 通常是某个代码块少了结束标记。把文件交给 Argus，它会告诉你从哪一行开始检查。
 
 [![CI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml) [![Windows CLI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml) [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-306998)](pyproject.toml) [![MIT](https://img.shields.io/badge/license-MIT-087f73)](LICENSE)
 
-检查一份模型回复里有几段代码、分别是什么语言、是否漏了闭合围栏。输入是 Markdown，输出是 JSON 或 Markdown 表格。检查器逐行读取，不执行或打印代码正文，无需模型、桌面权限或第三方运行依赖。
+比如，[这份回答](examples/incomplete.md)的第 3 行用 `~~~python` 开了一个代码块，却忘了收尾。
 
-[正常样例](examples/response.md) · [异常样例](examples/incomplete.md) · [扫描逻辑](src/argus/inspector.py) · [测试](tests/test_markdown.py) · [历史原型](https://github.com/YifanLiu-AI/hackathon2512/releases/tag/v1.2.0)
+```bash
+python main.py examples/incomplete.md
+```
 
-## 先跑一个文件
+```text
+第 3 行 · 代码块没有结束。请在末尾另起一行，补上和开头相同的标记。
+```
 
-在仓库根目录使用 Python 3.10 或更新版本。
+在文件末尾单独加一行 `~~~` 就修好了。Argus 只读文本，不会运行里面的代码。
 
-~~~bash
-python main.py --inspect examples/response.md
-~~~
+## 试一份自己的文件
 
-~~~json
-{"count": 2, "blocks": [{"language": "python", "lines": 2}, {"language": "bash", "lines": 1}]}
-~~~
+装好 Python 3.10 或更新版本后，复制这三行。无需安装其他包。
 
-把 `--inspect` 后的路径换成 `-` 即可从标准输入读取。下面这条命令适合在终端或自动化流程中使用。
+```bash
+git clone https://github.com/YifanLiu-AI/hackathon2512.git
+cd hackathon2512
+python main.py examples/response.md
+```
 
-~~~bash
-python main.py --inspect - --strict --format markdown < examples/response.md
-~~~
+[示例文件](examples/response.md)里有一段 Python 和一段 Bash。你会看到它们的位置和长度。
 
-| Start | Language | Lines |
-|---:|---|---:|
-| 3 | `python` | 2 |
-| 8 | `bash` | 1 |
+```text
+找到 2 个完整代码块。
+第 3 行开始 · python · 2 行
+第 8 行开始 · bash · 1 行
+```
 
-## 检查不完整的回答
+把 `examples/response.md` 换成你的文件名，比如 `python main.py "我的笔记.md"`。遇到空代码块、漏写语言名或没有配对的标记，Argus 也会给出提示。
 
-~~~bash
-python main.py --inspect examples/incomplete.md --strict
-~~~
+## 写进自己的工作流
 
-~~~json
-{"count": 0, "blocks": [], "issues": [{"line": 3, "code": "unclosed-fence"}]}
-~~~
+| 想做什么 | 怎么跑 |
+|---|---|
+| 读取上一个命令的输出 | `cat answer.md \| python main.py -` |
+| 给脚本返回 JSON | `python main.py answer.md --format json` |
+| 把结果贴到文档里 | `python main.py answer.md --format markdown` |
+| 有问题时让检查失败 | `python main.py answer.md --strict` |
 
-严格模式下，此例的退出码为 1。定位从 1 开始，行号指向开头的围栏。普通模式只汇总已闭合的块。
+`--strict` 发现问题时返回 1，文件打不开或参数有误时返回 2。原有的 `--inspect 文件名` 仍默认输出 JSON。支持反引号和波浪号围成的代码块，嵌套列表和引用中的复杂排版建议再用 Markdown 预览确认。
 
-| 退出码 | 含义 |
-|---:|---|
-| 0 | 完成检查。普通模式下没有代码块也返回 0。 |
-| 1 | 严格模式发现没有代码块、围栏未闭合、块为空或语言标记缺失、无效。 |
-| 2 | 输入文件不可读、UTF-8 编码损坏或参数不合法。 |
+<details>
+<summary>安装命令行工具、运行测试或打包</summary>
 
-支持最多三个前导空格、至少三个连续反引号或波浪号。结束围栏需使用同一字符，长度不短于开头。块内空行计入行数。只取信息行的第一个标记作为语言，限定为 1 至 64 个英数字或常用语言名符号，其他情况归为 `text`。不支持列表、引用容器中的全部 Markdown 语法。报告会包含语言标记，请勿把个人信息写进该字段。
+装好 [uv](https://docs.astral.sh/uv/) 后，在仓库根目录运行。
 
-## 开发、打包与容器
-
-~~~bash
+```bash
 uv sync --locked
-uv run --locked argus-inspect --doctor
+uv run --locked argus-inspect examples/response.md
 uv run --locked python -m pytest -q
-uv build --wheel
 uv run --locked python scripts/release_bundle.py
-~~~
+```
 
-`--doctor` 使用内置文本自检。无参数显示帮助。构建后可用 `python dist/argus-inspect-2.0.0.dev0.pyz --doctor` 单文件运行。两个源码包和 pyz 的 SHA-256 记录在同目录。归档使用文件白名单，工作目录中的私人文档和旧原型模块不会进入发行包。
+想带走一个文件，可以复制 `dist/argus-inspect-2.0.0.dev0.pyz`，再用 `python argus-inspect-2.0.0.dev0.pyz answer.md` 打开。源码包和 SHA-256 清单也在 `dist/`。用 Docker 的读者可以运行 `docker compose build argus` 和 `docker compose run --rm argus` 试用内置示例。
 
-已安装 Docker Compose 时，可用 `docker compose build argus` 和 `docker compose run --rm argus` 运行容器内置样例。运行阶段使用只读文件系统，禁用网络，不挂载宿主目录。
+</details>
 
-## 从旧版迁移
+[扫描逻辑](src/argus/inspector.py) · [测试用例](tests/test_markdown.py) · [MIT](LICENSE)
 
-这是 `2.0.0.dev0` 开发版本。原来的桌面助手保留在 [v1.2.0](https://github.com/YifanLiu-AI/hackathon2512/tree/v1.2.0) 和仓库历史源码中。新命令停止接收 `--task` 与 `--force`，不启动 GUI 或调用旧路由器。旧版下载不包含当前检查器。
-
-欢迎提交最小脱敏样例、Python 版本、期望输出与实际退出码。历史设计参考 [AutoGen](https://github.com/microsoft/autogen)、[LangGraph](https://github.com/langchain-ai/langgraph)、[Open Interpreter](https://github.com/OpenInterpreter/open-interpreter) 和 [LiteLLM](https://github.com/BerriAI/litellm)。本仓库采用 [MIT](LICENSE)。
+当前版本是离线命令行工具。[v1.2.0](https://github.com/YifanLiu-AI/hackathon2512/releases/tag/v1.2.0) 是早期桌面原型，试用上面的命令请下载当前分支的源码。

@@ -77,3 +77,45 @@ def test_offline_only(args):
     assert exc.value.code == 2
     assert "argus.ui.app" not in sys.modules
     assert "argus.agents.smart_router" not in sys.modules
+
+
+def test_human_example(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("note\n\n~~~python\nsensitive\npass\n~~~\n"))
+    main(["-"])
+    assert capsys.readouterr().out == "找到 1 个完整代码块。\n第 3 行开始 · python · 2 行\n"
+
+
+def test_positional_file_suggests_fix(tmp_path, capsys):
+    path = tmp_path / "my answer.md"
+    path.write_text("intro\n\n```python\nsecret", encoding="utf-8")
+    main([str(path)])
+    assert (
+        capsys.readouterr().out
+        == "第 3 行 · 代码块没有结束。请在末尾另起一行，补上和开头相同的标记。\n"
+    )
+
+
+def test_plain_report_and_machine_format_agree(monkeypatch, capsys):
+    for fmt in ("text", "json", "markdown"):
+        monkeypatch.setattr(sys, "stdin", io.StringIO("~~~\n~~~\n"))
+        with pytest.raises(SystemExit) as err:
+            main(["-", "--strict", "--format", fmt])
+        assert err.value.code == 1
+        output = capsys.readouterr().out
+        if fmt == "text":
+            assert "没有标明语言" in output and "代码块是空的" in output
+        else:
+            assert "missing-language" in output and "empty-block" in output
+
+
+def test_empty_stdin_has_a_next_step(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO("plain text"))
+    main(["--inspect", "-", "--format", "text"])
+    assert "没有找到代码块" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [["-", "--inspect", "-"], ["-", "--doctor"], ["--format", "text"]])
+def test_one_source_only(argv):
+    with pytest.raises(SystemExit) as err:
+        main(argv)
+    assert err.value.code == 2

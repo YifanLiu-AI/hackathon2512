@@ -82,3 +82,24 @@ def markdown(blocks: list[Block], findings: list[Finding]) -> str:
         output.append("")
         output.extend(f"- Line {issue.line} · `{issue.code}`" for issue in findings)
     return "\n".join(output)
+
+
+HINTS = {
+    "no-blocks": "没有找到代码块。把代码放在两行 ``` 或 ~~~ 之间再试。",
+    "unclosed-fence": "代码块没有结束。请在末尾另起一行，补上和开头相同的标记。",
+    "missing-language": "没有标明语言。可以在开头的标记后加上 python 或其他语言名。",
+    "invalid-language": "语言名无法识别。请检查标记后的第一个词。",
+    "empty-block": "代码块是空的。请检查是否漏掉了内容。",
+}
+
+
+def explain(blocks: list[Block], findings: list[Finding]) -> str:
+    """Give a reader line numbers and suggested edits, without echoing the source."""
+    output = []
+    if blocks:
+        output.append(f"找到 {len(blocks)} 个完整代码块。")
+        output.extend(f"第 {b.start} 行开始 · {b.language} · {b.lines} 行" for b in blocks)
+    for finding in findings:
+        prefix = "" if finding.code == "no-blocks" else f"第 {finding.line} 行 · "
+        output.append(prefix + HINTS[finding.code])
+    return "\n".join(output)
