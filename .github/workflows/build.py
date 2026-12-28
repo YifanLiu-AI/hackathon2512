@@ -10,7 +10,7 @@ if __name__ == "__main__":
     PyInstaller.__main__.run(
         [
             str(ROOT / "main.py"),
-            "--name=argus-inspect",
+            "--name=argus-offline",
             "--console",
             "--onefile",
             "--paths",

@@ -4,8 +4,6 @@ import re
 import threading
 import time
 
-from jupyter_client.manager import KernelManager
-
 from ..base_language import BaseLanguage
 
 
@@ -15,21 +13,23 @@ class PythonLanguage(BaseLanguage):
         self.km = None
         self.kc = None
         self.current_msg_id = None
-    
+
     def start(self):
         self.should_stop = False
         self.start_time = time.time()
         self.elapsed_time = 0
-        
+
         if self.km:
             self.stop()
         try:
-            self.km = KernelManager(kernel_name='python3')
+            from jupyter_client.manager import KernelManager
+
+            self.km = KernelManager(kernel_name="python3")
             self.is_running = True
             self.km.start_kernel()
             self.kc = self.km.client()
             self.kc.start_channels()
-            self.kc.wait_for_ready()
+            self.kc.wait_for_ready(timeout=60)
             logging.info("[PythonLanguage]Started kernel client&manager")
         except Exception as e:
             self.stop()
@@ -40,7 +40,7 @@ class PythonLanguage(BaseLanguage):
         if self.start_time:
             self.elapsed_time = time.time() - self.start_time
         self.start_time = None
-        
+
         try:
             if self.km:
                 self.km.shutdown_kernel()
@@ -68,10 +68,22 @@ class PythonLanguage(BaseLanguage):
         return message
 
     def _execute_jupyter(self, code: str, message: queue.Queue):
-        self.start()
+        try:
+            self.start()
+            self._collect(code, message)
+        except Exception as exc:
+            message.put(
+                {"type": "error", "content": f"Python worker failed ({type(exc).__name__})"}
+            )
+        finally:
+            self.stop()
+            message.put({"type": "end"})
 
-        if self.km.is_alive() is False:
-            message.put({"type": "error", "content": "[PythonLanguage]Faild to start Jupyter kernel"})
+    def _collect(self, code: str, message: queue.Queue):
+        if not self.km or not self.kc or not self.km.is_alive():
+            message.put(
+                {"type": "error", "content": "[PythonLanguage]Failed to start Jupyter kernel"}
+            )
             return
 
         # 只在需要时添加matplotlib魔法命令
@@ -79,11 +91,13 @@ class PythonLanguage(BaseLanguage):
             code = "%matplotlib inline\n" + code
 
         try:
-            self.current_msg_id=self.kc.execute(code)
+            self.current_msg_id = self.kc.execute(code)
         except Exception as e:
-            message.put({"type": "error", "content": f"[PythonLanguage]Error while executing code: {e}"})
+            message.put(
+                {"type": "error", "content": f"[PythonLanguage]Error while executing code: {e}"}
+            )
             logging.error("[PythonLanguage]Error while executing code: %s", e)
-        print("[PythonLanguage]start runing...")
+            return
         while True:
             if self.should_stop:
                 self.km.interrupt_kernel()
@@ -91,25 +105,26 @@ class PythonLanguage(BaseLanguage):
             try:
                 msg = self.kc.get_iopub_msg(timeout=1)
             except queue.Empty:
+                if not self.km.is_alive():
+                    message.put({"type": "error", "content": "Python kernel terminated"})
+                    return
                 continue
 
-            if msg['parent_header'].get('msg_id') != self.current_msg_id:
+            if msg["parent_header"].get("msg_id") != self.current_msg_id:
                 continue
 
-            msg_type = msg['msg_type']
-            content = msg['content']
-
-            print("get_one_msg")
+            msg_type = msg["msg_type"]
+            content = msg["content"]
 
             if msg_type == "stream":
-                message.put({"type": "text", "content": content['text']})
+                message.put({"type": "text", "content": content["text"]})
 
             elif msg_type == "error":
                 content = "\n".join(content["traceback"])
                 # 移除颜色标识
                 ansi_escape = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
                 content = ansi_escape.sub("", content)
-                message.put({"type": "text", "content": content})
+                message.put({"type": "error", "content": content})
 
             elif msg_type in ["display_data", "execute_result"]:
                 data = content["data"]
@@ -124,8 +139,6 @@ class PythonLanguage(BaseLanguage):
                 elif "application/javascript" in data:
                     message.put({"type": "javascript", "content": data["application/javascript"]})
 
-            elif msg_type == 'status':
-                if content['execution_state'] == 'idle':
+            elif msg_type == "status":
+                if content["execution_state"] == "idle":
                     break
-        print("[PythonLanguage]finished.")
-        self.stop()

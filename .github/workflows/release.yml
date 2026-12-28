@@ -24,7 +24,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run --locked python -m pytest -q
       - run: python .github/workflows/build.py
-      - run: dist/argus-inspect.exe --inspect examples/response.md --strict
+      - run: dist/argus-offline.exe --demo
+      - run: dist/argus-offline.exe --inspect examples/response.md --strict
       - run: python scripts/release_bundle.py
       - run: uv build --wheel
       - name: Publish the tagged CLI

@@ -1,33 +1,26 @@
-import io
-import logging
-import sys
-from pathlib import Path
+"""Load the project's model settings only when an actual task needs them."""
 
-from dotenv import find_dotenv, load_dotenv
+from __future__ import annotations
+
+import os
+from pathlib import Path
 
 
 def project_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def setup_environment() -> Path:
-    root = project_root()
-    if getattr(sys, "frozen", False):
-        base_path = Path(sys.executable).resolve().parent
-    else:
-        base_path = root
+def setup_environment(*, code_only: bool = False) -> Path:
+    root = Path.cwd()
+    env_path = root / ".env"
+    if env_path.is_file():
+        from dotenv import dotenv_values
 
-    env_path = base_path / ".env"
-    if env_path.exists():
-        load_dotenv(env_path)
-    else:
-        load_dotenv(find_dotenv())
-
-    if sys.platform == "win32":
-        if sys.stdout is not None:
-            sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-        if sys.stderr is not None:
-            sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8")
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+        settings = dotenv_values(env_path, interpolate=False)
+        agents = ("CodeAgent",) if code_only else ("CodeAgent", "GUIAgent")
+        for agent in agents:
+            for suffix in ("MODEL", "API_BASE", "API_KEY"):
+                key = f"{agent}_{suffix}"
+                if settings.get(key):
+                    os.environ.setdefault(key, settings[key])
     return root

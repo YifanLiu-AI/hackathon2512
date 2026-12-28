@@ -1,9 +1,10 @@
-"""Runtime readiness checks for Argus Dual-Agent."""
+"""Readiness checks without model requests or desktop imports."""
 
 from __future__ import annotations
 
 import platform
 from dataclasses import asdict, dataclass
+from importlib.util import find_spec
 from typing import Any
 
 from .config import AgentConfig
@@ -16,42 +17,47 @@ class Check:
     detail: str
 
 
-def run_doctor(config: AgentConfig) -> dict[str, Any]:
-    checks: list[Check] = [
-        _check_required_env(config),
-        _check_api_bases(config),
-        _check_platform(),
+def run_doctor(config: AgentConfig, *, code_only: bool = False) -> dict[str, Any]:
+    missing = config.missing_required(code_only=code_only)
+    bases = [] if config.code_api_base else ["CodeAgent_API_BASE"]
+    if not code_only and not config.gui_api_base:
+        bases.append("GUIAgent_API_BASE")
+    packages = ("litellm", "dotenv", "jupyter_client", "ipykernel")
+    absent = [name for name in packages if find_spec(name) is None]
+    checks = [
+        Check(
+            "required_env",
+            "fail" if missing else "pass",
+            "缺少 " + ", ".join(missing) if missing else "模型和密钥已配置",
+        ),
+        Check(
+            "api_base",
+            "warn" if bases else "pass",
+            ", ".join(bases) + " 使用服务商默认地址" if bases else "已配置服务地址",
+        ),
+        Check(
+            "agent",
+            "fail" if absent else "pass",
+            "缺少 " + ", ".join(absent) + "。执行 uv sync --locked --extra agent"
+            if absent
+            else "模型和代码工具依赖已安装",
+        ),
     ]
+    if not code_only:
+        checks.append(_check_platform())
     return {
         "total": len(checks),
-        "passed": sum(1 for c in checks if c.status == "pass"),
-        "warned": sum(1 for c in checks if c.status == "warn"),
-        "failed": sum(1 for c in checks if c.status == "fail"),
+        "passed": sum(c.status == "pass" for c in checks),
+        "warned": sum(c.status == "warn" for c in checks),
+        "failed": sum(c.status == "fail" for c in checks),
         "checks": [asdict(c) for c in checks],
     }
-
-
-def _check_required_env(config: AgentConfig) -> Check:
-    missing = config.missing_required()
-    if missing:
-        return Check("required_env", "fail", f"missing: {', '.join(missing)}")
-    return Check("required_env", "pass", "all required env vars are configured")
-
-
-def _check_api_bases(config: AgentConfig) -> Check:
-    missing = []
-    if not config.gui_api_base:
-        missing.append("GUIAgent_API_BASE")
-    if not config.code_api_base:
-        missing.append("CodeAgent_API_BASE")
-    if missing:
-        return Check("api_base", "warn", f"not set: {', '.join(missing)} (will use provider default)")
-    return Check("api_base", "pass", "all API base variables are configured")
 
 
 def _check_platform() -> Check:
     system = platform.system().lower()
     if system != "windows":
-        return Check("platform", "warn", f"current platform is {system}, GUI mode is Windows-priority")
+        return Check(
+            "platform", "warn", f"current platform is {system}, GUI mode is Windows-priority"
+        )
     return Check("platform", "pass", "windows platform detected")
-

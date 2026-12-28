@@ -1,218 +1,205 @@
+"""The CodeAgent conversation loop. A host must explicitly approve each tool call."""
+
+from __future__ import annotations
+
 import json
-import logging
-import os
 import queue
-import threading
 from queue import Queue
 
-from dotenv import load_dotenv
-from litellm import completion
-
-load_dotenv()
-
-from argus.agents.agent_memory.memory import MemoryManager
-from argus.tools import get_global_registry, initialize_all_tools
+from argus.agents.agent_memory import MemoryManager
+from argus.config import AgentConfig, model_id
+from argus.tools.tools_registry import ToolsRegistry
 
 from .default_prompt import default_prompt, default_prompt_end
 
 
 class CodeAgent:
-    def __init__(self):
-        # Initialize tools registry
-        self.tools_registry, self.code_executer = initialize_all_tools()
-        
-        self.SYSTEM_PROMPT = default_prompt.format(language=str(self.code_executer.language_list))
-        logging.info("[CodeAgent]" + self.SYSTEM_PROMPT)
-        
-        self.SYSTEM_PROMPT_END = default_prompt_end
-        self.loop_breakers = ["The task is done.", "The task is impossible.", "任务完成", "任务不可能"]
-        
-        self.model = os.getenv("CodeAgent_MODEL")
-        self.api_base = os.getenv("CodeAgent_API_BASE")
-        self.api_key = os.getenv("CodeAgent_API_KEY")
-        
+    def __init__(
+        self,
+        *,
+        config: AgentConfig | None = None,
+        tools_registry: ToolsRegistry | None = None,
+        memory: MemoryManager | None = None,
+        completion_fn=None,
+        approve=None,
+        max_iterations=30,
+    ):
+        config = config or AgentConfig.from_env(code_only=True)
+        self.model = config.code_model
+        self.api_key = config.code_api_key
+        self.api_base = config.code_api_base
+        self.completion_fn = completion_fn
+        self.approve = approve
+        self.max_iterations = max_iterations
         self.stop_agent = False
-        
-        # Initialize memory manager
-        self.memory = MemoryManager(
+        self.code_executer = None
+        # Never reuse a global registry that a desktop client might have populated.
+        if tools_registry is None:
+            from argus.tools.code import create_code_tools
+
+            tools_registry = ToolsRegistry()
+            tools, self.code_executer = create_code_tools()
+            tools_registry.register_multiple(tools)
+        self.tools_registry = tools_registry
+        languages = self.code_executer.language_list if self.code_executer else []
+        self.SYSTEM_PROMPT = default_prompt.format(language=", ".join(languages) or "none")
+        self.SYSTEM_PROMPT_END = default_prompt_end
+        self.memory = memory or MemoryManager(
             agent_name="CodeAgent",
             max_tokens=8000,
             keep_last_screenshots=0,
-            keep_function_calls=10,  # 保留更多function call历史
+            keep_function_calls=10,
             save_dir="./memory_storage/code_agent",
-            model=self.model
+            model=self.model,
         )
-        
-        # Set system prompt in memory
         self.memory.set_system_prompt(self.SYSTEM_PROMPT)
-        
-        logging.info(f"[CodeAgent] 已注册工具:\n{self.tools_registry.get_tools_summary()}")
 
-    def _listener(self, message_from_client: Queue):
-        """监听来自客户端的信息"""
-        while not self.stop_agent:
+    @staticmethod
+    def _send(target: Queue, kind: str, content):
+        target.put({"name": "CodeAgent", "type": kind, "content": content})
+
+    def _check_stop(self, source: Queue):
+        # Poll between turns, preserving unrelated host events. The original listener
+        # survived completed tasks and could steal the next agent's messages.
+        for _ in range(source.qsize()):
             try:
-                message = message_from_client.get(timeout=0.5)
+                event = source.get_nowait()
             except queue.Empty:
-                continue
-            
-            if message["name"] != "CodeAgent":
-                message_from_client.put(message)
-                continue
-            
-            if message["type"] == "request":
-                if message["content"] == "stop_agent":
-                    self.stop_agent = True
-                    logging.info("[CodeAgent]用户停止agent")
+                break
+            if (
+                event.get("name") == "CodeAgent"
+                and event.get("type") == "request"
+                and event.get("content") == "stop_agent"
+            ):
+                self.stop_agent = True
+                break
+            source.put(event)
+        return self.stop_agent
 
-    def _should_stop(self, ai_content: str = None):
-        """检查是否应该停止"""
-        if ai_content:
-            for loop_breaker in self.loop_breakers:
-                if loop_breaker in ai_content:
-                    return True
-        return False
+    def _complete(self):
+        completion = self.completion_fn
+        if completion is None:
+            from litellm import completion
 
-    def _execute_tool_calls(self, tool_calls, message_to_client):
-        """执行工具调用并返回结果"""
-        results = self.tools_registry.execute_tool_calls(tool_calls)
-        
-        for result in results:
-            tool_call_id = result.pop("tool_call_id")
-            function_name = result.pop("function_name")
-            
-            # 处理代码执行的特殊输出
-            if function_name == "execute_code":
-                # 发送代码输出到客户端
-                if result.get("outputs"):
-                    for output in result["outputs"]:
-                        message_to_client.put({
-                            "name": "CodeAgent",
-                            "type": "text",
-                            "content": output
-                        })
-                
-                if result.get("errors"):
-                    for error in result["errors"]:
-                        message_to_client.put({
-                            "name": "CodeAgent",
-                            "type": "text",
-                            "content": f"[错误] {error}"
-                        })
-            
-            # 记录工具调用结果到memory
-            result_text = json.dumps(result, ensure_ascii=False)
-            self.memory.add_function_result(tool_call_id, function_name, result_text)
-            
-            # 发送工具执行状态到客户端
-            message_to_client.put({
-                "name": "CodeAgent",
-                "type": "tool_result",
-                "content": {
-                    "function": function_name,
-                    "success": result.get("success", False)
-                }
-            })
-            
-            logging.info(f"[CodeAgent] 工具 {function_name} 执行: {'成功' if result.get('success') else '失败'}")
-        
+        return (
+            completion(
+                model=model_id(self.model),
+                api_base=self.api_base or None,
+                api_key=self.api_key,
+                messages=self.memory.get_context(),
+                tools=self.tools_registry.get_function_schemas(),
+                tool_choice="auto",
+                stream=False,
+            )
+            .choices[0]
+            .message
+        )
+
+    def _invoke(self, name: str, raw):
+        try:
+            arguments = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            arguments = None
+        tool = self.tools_registry.get_tool(name)
+        if not tool or not isinstance(arguments, dict):
+            return {"success": False, "error": "未知工具或参数格式不正确"}
+        valid, error = tool.validate_parameters(arguments)
+        if not valid:
+            return {"success": False, "error": error}
+        if self.approve is None or self.approve(name, arguments) is not True:
+            return {"success": False, "declined": True, "error": "用户未授权"}
+        return self.tools_registry.execute_tool_call(name, arguments)
+
+    def _execute_tool_calls(self, tool_calls, message_to_client, message_from_client=None):
+        results = []
+        declined = False
+        for call in tool_calls:
+            function = call["function"]
+            name = function["name"]
+            if message_from_client is not None:
+                self._check_stop(message_from_client)
+            if declined or self.stop_agent:
+                result = {"success": False, "declined": True, "error": "已跳过"}
+            else:
+                result = self._invoke(name, function.get("arguments", "{}"))
+            declined = declined or result.get("declined", False)
+            # Every request needs a paired response, even if the user declined the batch.
+            self.memory.add_function_result(
+                call["id"],
+                name,
+                json.dumps(result, ensure_ascii=False),
+            )
+            for output in result.get("outputs", []):
+                self._send(message_to_client, "text", output)
+            if result.get("error"):
+                self._send(message_to_client, "text", result["error"])
+            self._send(
+                message_to_client,
+                "tool_result",
+                {
+                    "function": name,
+                    "success": bool(result.get("success")),
+                },
+            )
+            results.append(result)
         return results
 
-    def task(self, description: str, message_from_client: Queue, message_to_client: Queue):
+    def task(self, description: str, message_from_client: Queue, message_to_client: Queue) -> str:
         self.stop_agent = False
-        
-        # Add user task to memory
         self.memory.add("user", description)
-        
-        listener_thread = threading.Thread(target=self._listener, args=(message_from_client,))
-        listener_thread.daemon = True
-        listener_thread.start()
-        
-        logging.info("[CodeAgent][START]")
-        message_to_client.put({"name": "CodeAgent", "type": "status", "content": "[START]"})
-        
-        iteration = 0
-        max_iterations = 30
-        
-        while not self.stop_agent and iteration < max_iterations:
-            iteration += 1
-            logging.info(f"[CodeAgent] 迭代 {iteration}/{max_iterations}")
-            
-            # 获取context并调用LLM（带function calling）
-            messages = self.memory.get_context()
-            tools_schemas = self.tools_registry.get_function_schemas()
-            
-            try:
-                response = completion(
-                    model=f"volcengine/{self.model}",
-                    api_base=self.api_base,
-                    api_key=self.api_key,
-                    messages=messages,
-                    tools=tools_schemas,
-                    tool_choice="auto",
-                    stream=False
-                )
-            except Exception as e:
-                logging.error(f"LLM调用失败: {e}")
-                message_to_client.put({"name": "CodeAgent", "type": "status", "content": "[ERROR]"})
-                message_to_client.put({"name": "CodeAgent", "type": "text", "content": f"错误: {str(e)}"})
-                break
-            
-            message = response.choices[0].message
-            
-            # 处理文本内容
-            if message.content:
-                logging.info(f"[CodeAgent] AI回复: {message.content[:100]}...")
-                message_to_client.put({
-                    "name": "CodeAgent",
-                    "type": "ai_content",
-                    "content": message.content
-                })
-                
-                # 检查是否想要停止
-                if self._should_stop(message.content):
-                    logging.info("[CodeAgent] AI表明任务完成")
-                    self.memory.add("assistant", message.content)
-                    break
-            
-            # 处理tool calls
-            if hasattr(message, 'tool_calls') and message.tool_calls:
-                tool_calls_list = [tc.model_dump() if hasattr(tc, 'model_dump') else tc for tc in message.tool_calls]
-                
-                # 记录到memory
-                self.memory.add_function_call(tool_calls_list, message.content)
-                
-                # 执行工具
-                logging.info(f"[CodeAgent] 执行 {len(tool_calls_list)} 个工具调用")
-                message_to_client.put({
-                    "name": "CodeAgent",
-                    "type": "status",
-                    "content": f"[执行工具] {len(tool_calls_list)}个"
-                })
-                
-                results = self._execute_tool_calls(tool_calls_list, message_to_client)
-                
-                # 添加结束提示
-                self.memory.add("user", "工具执行完成。" + self.SYSTEM_PROMPT_END)
-                
-            else:
-                # 没有tool calls，添加assistant回复到memory
-                self.memory.add("assistant", message.content or "")
-                
-                # 如果没有tool calls且没有特殊指示，添加提示
-                if not self._should_stop(message.content):
-                    self.memory.add("user", "请继续执行任务或使用工具。" + self.SYSTEM_PROMPT_END)
-            
-            # 检查用户是否停止
-            if self.stop_agent:
-                logging.info("[CodeAgent][STOP]: 用户停止")
-                break
-        
-        if iteration >= max_iterations:
-            logging.warning(f"[CodeAgent] 达到最大迭代次数 {max_iterations}")
-            message_to_client.put({"name": "CodeAgent", "type": "text", "content": f"达到最大迭代次数 {max_iterations}"})
-        
-        logging.info("[CodeAgent][STOP]: 任务完成")
-        message_to_client.put({"name": "CodeAgent", "type": "status", "content": "[STOP]"})
-        
-        return "任务结束"
+        self._send(message_to_client, "status", "[START]")
+        last_failed = False
+        try:
+            for _ in range(self.max_iterations):
+                if self._check_stop(message_from_client):
+                    return "任务已停止"
+                message = self._complete()
+                if self._check_stop(message_from_client):
+                    return "任务已停止"
+                content = message.content or ""
+                if content.strip():
+                    self._send(message_to_client, "ai_content", content)
+
+                calls = getattr(message, "tool_calls", None)
+                if not calls:
+                    self.memory.add("assistant", content)
+                    if not content.strip() or last_failed:
+                        return "任务失败，缺少有效回复或最后一次工具调用失败"
+                    if any(
+                        word in content.lower()
+                        for word in (
+                            "the task is impossible",
+                            "任务不可能",
+                            "无法完成",
+                            "任务失败",
+                            "未完成",
+                        )
+                    ):
+                        return "任务失败，模型未完成请求"
+                    return "任务完成"
+
+                batch = [
+                    call.model_dump() if hasattr(call, "model_dump") else call for call in calls
+                ]
+                if any(
+                    not call.get("id") or not call.get("function", {}).get("name") for call in batch
+                ):
+                    return "任务失败，模型返回了不完整的工具调用"
+                self.memory.add_function_call(batch, content)
+                results = self._execute_tool_calls(batch, message_to_client, message_from_client)
+                if self.stop_agent:
+                    return "任务已停止"
+                if any(result.get("declined") for result in results):
+                    return "已拒绝工具调用，任务已停止"
+                last_failed = any(not result.get("success") for result in results)
+            return f"任务失败，达到 {self.max_iterations} 轮上限"
+        except KeyboardInterrupt:
+            if self.code_executer and self.code_executer.is_running():
+                self.code_executer.interrupt()
+            return "已取消任务"
+        except Exception as exc:
+            self._send(message_to_client, "status", "[ERROR]")
+            # Never print a provider exception verbatim. It can include request secrets.
+            return f"任务失败 ({type(exc).__name__})，请检查模型配置和工具参数"
+        finally:
+            self._send(message_to_client, "status", "[STOP]")

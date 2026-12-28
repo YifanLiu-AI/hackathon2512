@@ -4,8 +4,8 @@ import sys
 
 import pytest
 
+from argus.inspect_cli import main
 from argus.inspector import Block, Finding, inspect
-from argus.runtime import main
 
 
 def test_long_fence_preserves_shorter_lines():
@@ -76,7 +76,7 @@ def test_offline_only(args):
         main(args)
     assert exc.value.code == 2
     assert "argus.ui.app" not in sys.modules
-    assert "argus.agents.smart_router" not in sys.modules
+    assert "argus.agents.gui_agent.agent" not in sys.modules
 
 
 def test_human_example(monkeypatch, capsys):

@@ -109,7 +109,7 @@ def test_quickstart_matches_the_actual_folder_and_repair(tmp_path, capsys):
     for example in (root / "examples").glob("*.md"):
         (tmp_path / example.name).write_bytes(example.read_bytes())
     result = run(capsys, tmp_path, "--strict", status=1)
-    assert result in (root / "README.md").read_text(encoding="utf-8")
+    assert result in (root / "docs/REPRODUCE.md").read_text(encoding="utf-8")
     doc = tmp_path / "incomplete.md"
     doc.write_bytes(doc.read_bytes() + b"\n~~~\n")
     assert "0 条提示" in run(capsys, tmp_path, "--strict")

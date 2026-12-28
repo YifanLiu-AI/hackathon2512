@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install pyinstaller==6.18.0
       - run: python .github/workflows/build.py
-      - run: dist/argus-inspect.exe --doctor
-      - run: dist/argus-inspect.exe --inspect examples/response.md --strict
-      - run: dist/argus-inspect.exe examples/response.md
-      - run: dist/argus-inspect.exe examples --format json
+      - run: dist/argus-offline.exe --demo
+      - run: dist/argus-offline.exe --inspect examples/response.md --strict
+      - run: dist/argus-offline.exe examples/response.md
+      - run: dist/argus-offline.exe examples --format json

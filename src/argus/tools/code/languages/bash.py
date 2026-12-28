@@ -26,7 +26,7 @@ class BashLanguage(BaseLanguage):
         self.is_running = True
         self.start_time = time.time()
         self.should_stop = False
-        
+
         try:
             self.process = subprocess.Popen(
                 ["bash"],
@@ -35,24 +35,30 @@ class BashLanguage(BaseLanguage):
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
-                universal_newlines=True
+                universal_newlines=True,
             )
-            
+
             self.process.stdin.write(code)
             self.process.stdin.close()
-            
+
             for line in self.process.stdout:
                 message.put({"type": "text", "content": line})
-            
+
             return_code = self.process.wait()
-            message.put({"type": "text", "content": f"Return code: {return_code}"})
-            
+            message.put(
+                {
+                    "type": "error" if return_code else "text",
+                    "content": f"Return code: {return_code}",
+                }
+            )
+
         except Exception as e:
             message.put({"type": "error", "content": f"[BashLanguage]Error: {e}"})
         finally:
             self.is_running = False
             self.process = None
-            
+            message.put({"type": "end"})
+
     def interrupt(self):
         self.should_stop = True
         if self.process:

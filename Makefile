@@ -1,13 +1,16 @@
-.PHONY: sync lint format test check run run-cli doctor docker-build docker-run release-bundle
+.PHONY: sync sync-agent lint format test check run run-cli doctor docker-build docker-run release-bundle
 
 sync:
 	uv sync --locked
+
+sync-agent:
+	uv sync --locked --extra agent
 
 lint:
 	uv run --locked ruff check main.py src tests scripts
 
 format:
-	uv run --locked ruff format src/argus/folder.py tests/test_folder.py src/argus/inspector.py src/argus/runtime.py tests/test_inspect.py tests/test_markdown.py tests/test_bundles.py scripts/release_bundle.py
+	uv run --locked ruff format src/argus/runtime.py src/argus/demo.py src/argus/agents/smart_router.py src/argus/agents/code_agent/agent.py tests/test_agent.py tests/test_bundles.py scripts/release_bundle.py
 
 test:
 	uv run --locked python -m pytest -q
@@ -15,13 +18,13 @@ test:
 check: lint test
 
 run:
-	uv run --locked argus-inspect --help
+	uv run --locked argus --help
 
 run-cli:
-	uv run --locked argus-inspect --inspect examples/response.md --strict
+	uv run --locked argus --demo
 
 doctor:
-	uv run --locked argus-inspect --doctor
+	uv run --locked --extra agent argus --doctor
 
 docker-build:
 	docker compose build argus

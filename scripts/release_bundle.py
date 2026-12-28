@@ -15,7 +15,50 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from argus import __version__
 
-MODULES = ("__init__.py", "__main__.py", "folder.py", "inspector.py", "runtime.py")
+MODULES = (
+    "__init__.py",
+    "__main__.py",
+    "agents/__init__.py",
+    "agents/agent_memory/__init__.py",
+    "agents/agent_memory/memory.py",
+    "agents/code_agent/__init__.py",
+    "agents/code_agent/agent.py",
+    "agents/code_agent/code_parser.py",
+    "agents/code_agent/default_prompt.py",
+    "agents/gui_agent/__init__.py",
+    "agents/gui_agent/action_parser.py",
+    "agents/gui_agent/agent.py",
+    "agents/gui_agent/default_prompt.py",
+    "agents/smart_router.py",
+    "bootstrap.py",
+    "config.py",
+    "demo.py",
+    "doctor.py",
+    "folder.py",
+    "inspect_cli.py",
+    "inspector.py",
+    "runtime.py",
+    "tools/__init__.py",
+    "tools/base_tool.py",
+    "tools/code/__init__.py",
+    "tools/code/base_language.py",
+    "tools/code/code.py",
+    "tools/code/languages/__init__.py",
+    "tools/code/languages/bash.py",
+    "tools/code/languages/powershell.py",
+    "tools/code/languages/python.py",
+    "tools/keyboard/__init__.py",
+    "tools/keyboard/keyboard.py",
+    "tools/mouse/__init__.py",
+    "tools/mouse/mouse.py",
+    "tools/screen/__init__.py",
+    "tools/screen/screen.py",
+    "tools/tools_registry.py",
+    "tools/window/__init__.py",
+    "tools/window/window.py",
+    "ui/app.py",
+    "ui/visualizer.py",
+)
 FILES = (
     "LICENSE",
     "README.md",
@@ -25,6 +68,13 @@ FILES = (
     "examples/response.md",
     "examples/incomplete.md",
     "docs/PRD.md",
+    "docs/REPRODUCE.md",
+    ".env.example",
+    "src/argus/tools/code/README.md",
+    "tests/test_agent.py",
+    "tests/test_base_tool.py",
+    "tests/test_code_parser.py",
+    "tests/test_doctor.py",
     "tests/test_folder.py",
     "tests/test_inspect.py",
     "tests/test_markdown.py",
@@ -59,7 +109,7 @@ def build(output: Path, root: Path = ROOT):
         files[name] = source.read_bytes()
 
     output.mkdir(exist_ok=True, parents=True)
-    name = f"argus-inspect-{__version__}"
+    name = f"argus-dual-agent-{__version__}"
     portable = output / f"{name}.pyz"
     zip_path = output / f"{name}.zip"
     tar_path = output / f"{name}.tar.gz"

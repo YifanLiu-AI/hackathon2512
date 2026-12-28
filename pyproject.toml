@@ -3,16 +3,33 @@ requires = ["hatchling>=1.27,<2"]
 build-backend = "hatchling.build"
 
 [project]
-name = "argus-inspect"
+name = "argus-dual-agent"
 version = "2.0.0.dev0"
-description = "Offline Markdown fence summaries and validation for generated responses"
+description = "Argus task routing, tool calls and conversational context for CodeAgent and GUIAgent"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 dependencies = []
 
+[project.optional-dependencies]
+agent = [
+  "litellm>=1.0.0,!=1.82.7,!=1.82.8",
+  "python-dotenv>=0.19.0",
+  "jupyter-client>=7.0.0",
+  "ipykernel>=6.0.0",
+]
+desktop = [
+  "pyautogui>=0.9.54; sys_platform == 'win32'",
+  "pyperclip>=1.8; sys_platform == 'win32'",
+  "pillow>=9.0.0; sys_platform == 'win32'",
+  "customtkinter>=5.2.0; sys_platform == 'win32'",
+  "comtypes>=1.1.0; sys_platform == 'win32'",
+  "pywin32>=227; sys_platform == 'win32'",
+]
+
 [project.scripts]
-argus-inspect = "argus.runtime:main"
+argus = "argus.runtime:main"
+argus-inspect = "argus.inspect_cli:main"
 
 [project.urls]
 Repository = "https://github.com/YifanLiu-AI/hackathon2512"
@@ -21,24 +38,14 @@ Repository = "https://github.com/YifanLiu-AI/hackathon2512"
 dev = ["pytest==8.4.2", "ruff==0.17.8"]
 
 [tool.hatch.build.targets.wheel]
-only-include = [
-  "src/argus/__init__.py",
-  "src/argus/__main__.py",
-  "src/argus/folder.py",
-  "src/argus/inspector.py",
-  "src/argus/runtime.py",
-]
-sources = ["src"]
+packages = ["src/argus"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "/src/argus/__init__.py", "/src/argus/__main__.py",
-  "/src/argus/folder.py", "/src/argus/inspector.py", "/src/argus/runtime.py",
-  "/main.py", "/pyproject.toml", "/README.md", "/LICENSE", "/examples/response.md",
-  "/uv.lock", "/examples/incomplete.md", "/tests/test_inspect.py",
-  "/docs/PRD.md", "/tests/test_folder.py",
-  "/tests/test_markdown.py", "/tests/test_bundles.py", "/scripts/release_bundle.py",
-  "/Dockerfile", "/docker-compose.yml", "/.dockerignore", "/Makefile",
+  "/src/argus/**/*.py", "/src/argus/tools/code/README.md",
+  "/main.py", "/pyproject.toml", "/README.md", "/LICENSE", "/examples/*.md",
+  "/uv.lock", "/tests/test_*.py", "/docs/*.md", "/scripts/release_bundle.py",
+  "/.env.example", "/Dockerfile", "/docker-compose.yml", "/.dockerignore", "/Makefile",
 ]
 
 [tool.ruff]

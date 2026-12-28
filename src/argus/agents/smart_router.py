@@ -1,373 +1,294 @@
-"""
-智能任务路由器 (Smart Task Router)
-自动判断任务应该由GUIAgent还是CodeAgent完成
-并在失败时自动切换
-"""
+"""Smart Router for Argus. Classify first, then initialize only the selected agent."""
 
-import logging
-import os
+from __future__ import annotations
+
 import queue
 import re
-from typing import Optional, Tuple
+import time
 
-from dotenv import load_dotenv
-from litellm import completion
+from argus.config import AgentConfig, model_id
 
-load_dotenv()
-
-from argus.agents.code_agent.agent import CodeAgent
-from argus.agents.gui_agent.agent import GUIAgent
+GUI_KEYWORDS = (
+    "打开",
+    "点击",
+    "拖拽",
+    "窗口",
+    "界面",
+    "按钮",
+    "菜单",
+    "截图",
+    "屏幕",
+    "鼠标",
+    "键盘输入",
+    "应用",
+    "程序",
+    "浏览器",
+    "文件夹",
+    "桌面",
+    "任务栏",
+    "click",
+    "drag",
+    "screenshot",
+    "button",
+    "browser",
+    "window",
+)
+CODE_KEYWORDS = (
+    "计算",
+    "算法",
+    "函数",
+    "变量",
+    "循环",
+    "判断",
+    "数据处理",
+    "文件读写",
+    "json",
+    "csv",
+    "api",
+    "数学",
+    "统计",
+    "绘图",
+    "分析数据",
+    "print",
+    "代码",
+    "脚本",
+    "程序设计",
+    "python",
+    "calculate",
+    "function",
+    "script",
+)
 
 
 class SmartRouter:
-    """智能路由器 - 自动选择最合适的Agent"""
-    
-    def __init__(self):
-        self.gui_agent = None
-        self.code_agent = None
-        self.model = os.getenv("GUIAgent_MODEL", "gpt-4o")
-        self.api_key = os.getenv("GUIAgent_API_KEY")
-        self.api_base = os.getenv("GUIAgent_API_BASE")
-        self.routing_model = os.getenv("CodeAgent_MODEL", self.model)
-        self.routing_api_key = os.getenv("CodeAgent_API_KEY", self.api_key)
-        self.routing_api_base = os.getenv("CodeAgent_API_BASE", self.api_base)
-        
-        # 懒加载agents（只在需要时初始化）
-        
+    """Route a task, try another connected agent and accept host feedback on failure."""
+
+    def __init__(
+        self,
+        *,
+        config: AgentConfig | None = None,
+        code_agent=None,
+        gui_agent=None,
+        allow_gui: bool = False,
+        completion_fn=None,
+        approve=None,
+    ):
+        self.config = config or AgentConfig.from_env(code_only=not allow_gui)
+        self.gui_agent = gui_agent
+        self.code_agent = code_agent
+        self.allow_gui = allow_gui
+        self.approve = approve
+        self.completion_fn = completion_fn
+        self.model = self.config.gui_model
+        self.api_key = self.config.gui_api_key
+        self.api_base = self.config.gui_api_base
+        self.routing_model = self.config.code_model or self.model
+        self.routing_api_key = self.config.code_api_key if self.config.code_model else self.api_key
+        self.routing_api_base = (
+            self.config.code_api_base if self.config.code_model else self.api_base
+        )
+
+    @property
+    def gui_available(self) -> bool:
+        return self.gui_agent is not None or self.allow_gui
+
     def _get_gui_agent(self):
-        """懒加载GUI Agent"""
         if self.gui_agent is None:
+            if not self.allow_gui:
+                raise RuntimeError("当前会话没有连接 GUIAgent")
+            from argus.agents.gui_agent.agent import GUIAgent
+
             self.gui_agent = GUIAgent()
-            logging.info("[SmartRouter] GUIAgent已初始化")
         return self.gui_agent
-    
+
     def _get_code_agent(self):
-        """懒加载Code Agent"""
         if self.code_agent is None:
-            self.code_agent = CodeAgent()
-            logging.info("[SmartRouter] CodeAgent已初始化")
+            from argus.agents.code_agent import CodeAgent
+
+            self.code_agent = CodeAgent(config=self.config, approve=self.approve)
         return self.code_agent
-    
-    def analyze_task(self, task_description: str) -> Tuple[str, float]:
-        """
-        分析任务，判断应该使用哪个Agent
-        
-        Returns:
-            (agent_type, confidence): agent类型和置信度
-        """
-        # 快速规则判断
-        gui_keywords = [
-            "打开", "点击", "拖拽", "窗口", "界面", "按钮", "菜单", 
-            "截图", "屏幕", "鼠标", "键盘输入", "应用", "程序",
-            "浏览器", "文件夹", "桌面", "任务栏"
-        ]
-        
-        code_keywords = [
-            "计算", "算法", "函数", "变量", "循环", "判断",
-            "数据处理", "文件读写", "json", "csv", "api",
-            "数学", "统计", "绘图", "分析数据", "print",
-            "代码", "脚本", "程序设计"
-        ]
-        
-        task_lower = task_description.lower()
-        
-        # 计算关键词匹配分数
-        gui_score = sum(1 for kw in gui_keywords if kw in task_lower)
-        code_score = sum(1 for kw in code_keywords if kw in task_lower)
-        
-        # 基于规则的快速判断
-        if gui_score > code_score:
-            return "gui", min(0.6 + gui_score * 0.1, 0.95)
-        elif code_score > gui_score:
-            return "code", min(0.6 + code_score * 0.1, 0.95)
-        
-        # 如果不明确，使用LLM分析
-        logging.info("[SmartRouter] 规则不明确，使用LLM分析...")
+
+    @staticmethod
+    def classify(task_description: str) -> tuple[str, float]:
+        """The offline rules are shared by the preview and actual task execution."""
+        task = task_description.lower()
+        gui = sum(word in task for word in GUI_KEYWORDS)
+        code = sum(word in task for word in CODE_KEYWORDS)
+        if gui == code:
+            return "unknown", 0.0
+        return ("gui" if gui > code else "code"), min(0.6 + max(gui, code) * 0.1, 0.95)
+
+    def analyze_task(self, task_description: str) -> tuple[str, float]:
+        route = self.classify(task_description)
+        if route[0] != "unknown":
+            return route
         return self._llm_analyze(task_description)
-    
-    def _llm_analyze(self, task: str) -> Tuple[str, float]:
-        """使用LLM分析任务类型"""
-        
-        prompt = f"""请分析以下任务应该使用哪种Agent完成：
 
-任务: {task}
-
-可选Agent:
-1. GUIAgent - 擅长GUI操作：打开应用、点击按钮、输入文本、窗口管理等
-2. CodeAgent - 擅长代码执行：数据计算、文件操作、算法实现、数据分析等
-
-请仅回答：
-- 如果应该用GUI: 回答 "GUI:置信度" (如 "GUI:0.9")
-- 如果应该用Code: 回答 "CODE:置信度" (如 "CODE:0.85")
-
-回答:"""
-
+    def _llm_analyze(self, task: str) -> tuple[str, float]:
+        """Ask a configured model only for ambiguous tasks. Unclear answers stop here."""
+        if not self.routing_model or not self.routing_api_key:
+            return "unknown", 0.0
         try:
+            completion = self.completion_fn
+            if completion is None:
+                from litellm import completion
+
             response = completion(
-                model=f"volcengine/{self.routing_model}",
+                model=model_id(self.routing_model),
                 api_key=self.routing_api_key,
-                api_base=self.routing_api_base,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0.3
+                api_base=self.routing_api_base or None,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            "判断任务类型。界面操作用 GUI，计算、代码或数据分析用 CODE。"
+                            "只回答 GUI:0.90 或 CODE:0.85 这样的类型与置信度。"
+                        ),
+                    },
+                    {"role": "user", "content": task},
+                ],
+                temperature=0.3,
             )
-            
-            answer = response.choices[0].message.content.strip().upper()
-            
-            # 解析回答
-            if "GUI" in answer:
-                match = re.search(r'GUI:?([\d.]+)', answer)
-                confidence = float(match.group(1)) if match else 0.7
-                return "gui", confidence
-            elif "CODE" in answer:
-                match = re.search(r'CODE:?([\d.]+)', answer)
-                confidence = float(match.group(1)) if match else 0.7
-                return "code", confidence
-            else:
-                # 默认使用GUI（更安全）
-                logging.warning(f"[SmartRouter] LLM回答无法解析: {answer}")
-                return "gui", 0.5
-                
-        except Exception as e:
-            logging.error(f"[SmartRouter] LLM分析失败: {e}")
-            # 默认GUI
-            return "gui", 0.5
-    
+            answer = response.choices[0].message.content.strip()
+            match = re.fullmatch(r"(GUI|CODE)\s*[:：]\s*(0(?:\.\d+)?|1(?:\.0+)?)", answer, re.I)
+            if match:
+                return match[1].lower(), float(match[2])
+        except Exception:
+            # A provider exception can contain credentials, URLs and request contents.
+            pass
+        return "unknown", 0.0
+
     def execute_with_fallback(
-        self, 
-        task: str, 
-        msg_from_client: queue.Queue, 
-        msg_to_client: queue.Queue,
-        force_agent: Optional[str] = None,
-        max_retries: int = 2
-    ) -> str:
-        """
-        执行任务，如果失败则自动切换Agent，如果都失败则请求人类介入
-        
-        Args:
-            task: 任务描述
-            msg_from_client: 客户端消息队列
-            msg_to_client: 服务端消息队列
-            force_agent: 强制使用特定agent（"gui"或"code"），None表示自动判断
-            max_retries: 最大重试次数（包含人类介入后的重试）
-        """
-        
-        retry_count = 0
-        current_task = task
-        last_errors = []
-        
-        while retry_count < max_retries:
-            retry_count += 1
-            
-            # 判断使用哪个Agent
-            if force_agent:
-                agent_type = force_agent
-                confidence = 1.0
-                logging.info(f"[SmartRouter] 强制使用 {agent_type.upper()}Agent")
-            else:
-                agent_type, confidence = self.analyze_task(current_task)
-                logging.info(f"[SmartRouter] 任务分析: {agent_type.upper()}Agent (置信度: {confidence:.2f})")
-            
-            msg_to_client.put({
-                "name": "SmartRouter",
-                "type": "text",
-                "content": f"[路由] 尝试 #{retry_count}: 使用 {agent_type.upper()}Agent (置信度: {confidence:.2f})"
-            })
-            
-            # 第一次尝试
-            try:
-                if agent_type == "gui":
-                    agent = self._get_gui_agent()
-                else:
-                    agent = self._get_code_agent()
-                
-                result = agent.task(current_task, msg_from_client, msg_to_client)
-                
-                # 检查是否成功
-                if self._is_success(result):
-                    logging.info(f"[SmartRouter] {agent_type.upper()}Agent 成功完成任务")
-                    return result
-                else:
-                    logging.warning(f"[SmartRouter] {agent_type.upper()}Agent 任务失败: {result}")
-                    last_errors.append(f"{agent_type}Agent: {result}")
-                    raise Exception(f"{agent_type.upper()}Agent执行失败")
-                    
-            except Exception as e:
-                logging.error(f"[SmartRouter] {agent_type.upper()}Agent 失败: {e}")
-                last_errors.append(f"{agent_type}Agent: {str(e)}")
-                
-                # 未强制指定时，失败后总是尝试切换一次
-                if not force_agent:
-                    fallback_agent = "code" if agent_type == "gui" else "gui"
-                    
-                    msg_to_client.put({
-                        "name": "SmartRouter",
-                        "type": "text",
-                        "content": f"[路由] {agent_type.upper()}Agent失败，切换到 {fallback_agent.upper()}Agent"
-                    })
-                    
-                    logging.info(f"[SmartRouter] 切换到 {fallback_agent.upper()}Agent")
-                    
-                    try:
-                        if fallback_agent == "gui":
-                            fallback = self._get_gui_agent()
-                        else:
-                            fallback = self._get_code_agent()
-                        
-                        result = fallback.task(current_task, msg_from_client, msg_to_client)
-                        
-                        if self._is_success(result):
-                            logging.info(f"[SmartRouter] {fallback_agent.upper()}Agent 成功完成任务")
-                            return result
-                        else:
-                            last_errors.append(f"{fallback_agent}Agent: {result}")
-                            logging.error(f"[SmartRouter] {fallback_agent.upper()}Agent 也失败")
-                            
-                    except Exception as e2:
-                        logging.error(f"[SmartRouter] {fallback_agent.upper()}Agent 也失败: {e2}")
-                        last_errors.append(f"{fallback_agent}Agent: {str(e2)}")
-            
-            # 如果到这里说明都失败了，请求人类介入
-            if retry_count < max_retries:
-                logging.warning("[SmartRouter] 所有Agent都失败，请求人类介入")
-                
-                msg_to_client.put({
-                    "name": "SmartRouter",
-                    "type": "human_intervention_needed",
-                    "content": {
-                        "original_task": task,
-                        "current_task": current_task,
-                        "errors": last_errors,
-                        "retry_count": retry_count,
-                        "max_retries": max_retries
-                    }
-                })
-                
-                # 等待人类响应
-                human_response = self._wait_for_human_intervention(
-                    msg_from_client, 
-                    msg_to_client,
-                    timeout=300  # 5分钟超时
-                )
-                
-                if human_response:
-                    action = human_response.get("action")
-                    
-                    if action == "modify_task":
-                        # 人类修改了任务描述
-                        current_task = human_response.get("modified_task", task)
-                        logging.info(f"[SmartRouter] 人类修改任务为: {current_task}")
-                        msg_to_client.put({
-                            "name": "SmartRouter",
-                            "type": "text",
-                            "content": f"[人类介入] 任务已修改，继续执行"
-                        })
-                        continue
-                        
-                    elif action == "retry":
-                        # 人类要求重试
-                        force_agent = human_response.get("force_agent")
-                        logging.info(f"[SmartRouter] 人类要求重试")
-                        msg_to_client.put({
-                            "name": "SmartRouter",
-                            "type": "text",
-                            "content": f"[人类介入] 重试任务"
-                        })
-                        continue
-                        
-                    elif action == "skip":
-                        # 人类要求跳过
-                        logging.info("[SmartRouter] 人类选择跳过任务")
-                        return "任务已跳过（人类介入）"
-                    
-                    elif action == "completed":
-                        # 人类已完成该任务
-                        logging.info("[SmartRouter] 人类确认已人工完成任务")
-                        return "任务已完成 (人类人工执行)"
-                        
-                    elif action == "provide_context":
-                        # 人类提供额外上下文
-                        context = human_response.get("context", "")
-                        current_task = f"{current_task}\n\n补充信息: {context}"
-                        logging.info(f"[SmartRouter] 人类提供上下文: {context}")
-                        msg_to_client.put({
-                            "name": "SmartRouter",
-                            "type": "text",
-                            "content": f"[人类介入] 已添加上下文，继续执行"
-                        })
-                        continue
-                else:
-                    # 超时或无响应
-                    logging.error("[SmartRouter] 人类介入超时，任务失败")
-                    return f"任务失败: 人类介入超时。错误: {'; '.join(last_errors)}"
-        
-        # 达到最大重试次数
-        error_summary = '\n'.join(last_errors)
-        return f"任务失败: 已达最大重试次数({max_retries})。\n错误汇总:\n{error_summary}"
-    
-    def _wait_for_human_intervention(
-        self, 
+        self,
+        task: str,
         msg_from_client: queue.Queue,
         msg_to_client: queue.Queue,
-        timeout: int = 300
-    ) -> Optional[dict]:
-        """
-        等待人类介入响应
-        
-        Returns:
-            人类的响应字典，包含action和相关参数
-        """
-        import time
-        start_time = time.time()
-        
-        msg_to_client.put({
-            "name": "SmartRouter",
-            "type": "text",
-            "content": "[等待人类介入] 请提供帮助..."
-        })
-        
-        while time.time() - start_time < timeout:
+        force_agent: str | None = None,
+        max_retries: int = 2,
+    ) -> str:
+        current_task = task
+        errors = []
+
+        def send(content, kind="text"):
+            msg_to_client.put({"name": "SmartRouter", "type": kind, "content": content})
+
+        for attempt in range(1, max_retries + 1):
+            if force_agent not in {None, "gui", "code"}:
+                return "任务失败，未知 Agent"
+            selected, score = (force_agent, 1.0) if force_agent else self.analyze_task(current_task)
+            if selected == "unknown":
+                return "任务失败，无法判定任务类型。可为代码任务指定 --force code"
+            if selected == "gui" and not self.gui_available:
+                return "任务未执行，路由指向 GUIAgent。当前命令行未连接桌面"
+
+            order = [selected]
+            if not force_agent and self.gui_available:
+                order.append("gui" if selected == "code" else "code")
+            for index, name in enumerate(order):
+                label = "CodeAgent" if name == "code" else "GUIAgent"
+                send(f"[路由] {label} ({score:.2f})" if not index else f"[回退] 切换到 {label}")
+                try:
+                    agent = self._get_code_agent() if name == "code" else self._get_gui_agent()
+                    result = agent.task(current_task, msg_from_client, msg_to_client)
+                except Exception as exc:
+                    result = f"任务失败 ({type(exc).__name__})"
+                if self._is_success(result):
+                    return result
+                # A decision to decline or cancel applies to the entire task.
+                if isinstance(result, str) and result.startswith(
+                    ("已取消", "已拒绝", "任务已停止")
+                ):
+                    return result
+                errors.append(f"{label} · {result}")
+
+            if attempt >= max_retries:
+                break
+            send(
+                {
+                    "original_task": task,
+                    "current_task": current_task,
+                    "errors": errors.copy(),
+                    "retry_count": attempt,
+                    "max_retries": max_retries,
+                },
+                "human_intervention_needed",
+            )
+            reply = self._wait_for_human_intervention(msg_from_client, msg_to_client)
+            if not reply:
+                return "任务失败，等待人工确认超时"
+            action = reply.get("action")
+            if action == "modify_task":
+                current_task = reply.get("modified_task") or current_task
+            elif action == "retry":
+                force_agent = reply.get("force_agent", force_agent)
+            elif action == "provide_context":
+                current_task += "\n\n补充信息 " + reply.get("context", "")
+            elif action == "completed":
+                return "任务已完成 (人类人工执行)"
+            elif action == "skip":
+                return "任务已跳过（人类介入）"
+            else:
+                return "任务失败，无法识别人工反馈"
+        return "任务失败\n" + "\n".join(errors)
+
+    def _wait_for_human_intervention(
+        self,
+        msg_from_client: queue.Queue,
+        msg_to_client: queue.Queue,
+        timeout: int = 300,
+    ) -> dict | None:
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
             try:
-                msg = msg_from_client.get(timeout=1)
-                
-                if msg.get("name") == "SmartRouter" and msg.get("type") == "human_response":
-                    logging.info(f"[SmartRouter] 收到人类响应: {msg.get('content')}")
-                    return msg.get("content")
-                    
+                msg = msg_from_client.get(timeout=remaining)
             except queue.Empty:
-                continue
-            except Exception as e:
-                logging.error(f"[SmartRouter] 等待人类介入时出错: {e}")
-                
+                break
+            if msg.get("name") == "SmartRouter" and msg.get("type") == "human_response":
+                return msg.get("content")
         return None
-    
-    def _is_success(self, result: str) -> bool:
-        """判断任务是否成功"""
+
+    @staticmethod
+    def _is_success(result: str) -> bool:
         if not isinstance(result, str):
             return False
-        
-        success_indicators = ["完成", "成功", "finished", "success", "done", "任务结束", "task ended"]
-        failure_indicators = ["失败", "错误", "error", "failed", "超过最大"]
-        
-        result_lower = result.lower()
-        
-        # 检查失败标识
-        if any(word in result_lower for word in failure_indicators):
+        text = result.lower()
+        failures = (
+            "失败",
+            "错误",
+            "未完成",
+            "未执行",
+            "已拒绝",
+            "取消",
+            "停止",
+            "不可能",
+            "超过最大",
+            "error",
+            "failed",
+            "impossible",
+            "not done",
+            "unsuccessful",
+        )
+        if any(word in text for word in failures):
             return False
-        
-        # 检查成功标识
-        if any(word in result_lower for word in success_indicators):
-            return True
-        
-        # 无明确成功信号时按失败处理，触发回退或人工介入
-        return False
+        return any(
+            word in text
+            for word in (
+                "完成",
+                "成功",
+                "finished",
+                "success",
+                "done",
+                "任务结束",
+                "task ended",
+            )
+        )
 
 
-# 全局实例
-_router = None
+_routers = {}
 
-def get_router() -> SmartRouter:
-    """获取全局路由器实例"""
-    global _router
-    if _router is None:
-        _router = SmartRouter()
-    return _router
+
+def get_router(*, allow_gui: bool = False) -> SmartRouter:
+    """Keep sessions with desktop access separate from ordinary code sessions."""
+    if allow_gui not in _routers:
+        _routers[allow_gui] = SmartRouter(allow_gui=allow_gui)
+    return _routers[allow_gui]

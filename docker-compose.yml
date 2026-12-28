@@ -1,7 +1,7 @@
 services:
   argus:
     build: .
-    image: argus-inspect:local
+    image: argus-dual-agent:local
     network_mode: none
     read_only: true
     cap_drop: [ALL]

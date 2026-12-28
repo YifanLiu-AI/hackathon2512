@@ -5,8 +5,11 @@
 !examples/response.md
 !src/
 !src/argus/
-!src/argus/__init__.py
-!src/argus/__main__.py
-!src/argus/inspector.py
-!src/argus/folder.py
-!src/argus/runtime.py
+!src/argus/**/*.py
+!src/argus/*.py
+src/argus/ui/
+src/argus/agents/gui_agent/
+src/argus/tools/keyboard/
+src/argus/tools/mouse/
+src/argus/tools/screen/
+src/argus/tools/window/

@@ -1,105 +1,168 @@
-"""Offline CLI. No model, GUI, subprocess, or desktop integration is imported."""
+"""Argus command-line host. Desktop agents are never connected here."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import queue
 import sys
-from contextlib import nullcontext
-from dataclasses import asdict
-from pathlib import Path
 
 from argus import __version__
-from argus.folder import scan
-from argus.inspector import Block, explain, inspect, markdown
+from argus.agents.smart_router import SmartRouter
+from argus.config import AgentConfig
+from argus.doctor import run_doctor
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(
-        prog="argus-inspect",
-        description="找出 Markdown 里的代码块和没有配对的结束标记。",
-        allow_abbrev=False,
-        epilog="试试看  argus-inspect examples 或 argus-inspect answer.md",
+def _printable(text) -> str:
+    # Keep output from providers and tools from injecting terminal control sequences.
+    return "".join(ch if ch.isprintable() or ch in "\n\t" else ascii(ch)[1:-1] for ch in str(text))
+
+
+class ConsoleEvents:
+    """Handle the original queue events synchronously, including the last answer."""
+
+    def put(self, event):
+        content = event.get("content", "")
+        if event["type"] in {"ai_content", "text"}:
+            print(_printable(content), flush=True)
+        elif event["type"] == "tool_result":
+            status = "成功" if content.get("success") else "未成功"
+            print(f"[工具] {_printable(content['function'])} · {status}", flush=True)
+
+
+def confirm_tool(name: str, arguments: dict) -> bool:
+    print(f"[待确认] {_printable(name)}")
+    print(_printable(json.dumps(arguments, ensure_ascii=False, indent=2)))
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("工具调用需要在交互终端中确认。")
+        return False
+    try:
+        return (
+            input(
+                "将以当前用户权限在本机运行，输出会发给模型。输入 yes 同意本次调用 [默认拒绝] "
+            ).strip()
+            == "yes"
+        )
+    except EOFError:
+        return False
+
+
+def print_doctor_result(result: dict) -> None:
+    print("Argus Doctor · CodeAgent")
+    for check in result["checks"]:
+        print(f"[{check['status'].upper()}] {check['name']} · {check['detail']}")
+    print(f"通过 {result['passed']} 项，提醒 {result['warned']} 项，失败 {result['failed']} 项")
+
+
+def _execute(router: SmartRouter, task: str, force: str | None) -> None:
+    result = router.execute_with_fallback(
+        task,
+        queue.Queue(),
+        ConsoleEvents(),
+        force_agent=force,
+        max_retries=1,
     )
-    parser.add_argument(
-        "file",
-        nargs="?",
-        metavar="FILE",
-        help="输入 Markdown 文件名或目录，或用 - 从标准输入读取 UTF-8 文本",
+    print(_printable(result))
+    if not router._is_success(result):
+        raise SystemExit(1)
+
+
+def _config() -> AgentConfig:
+    from argus.bootstrap import setup_environment
+
+    try:
+        setup_environment(code_only=True)
+    except ImportError:
+        print("读取 .env 需要安装模型依赖。执行 uv sync --locked --extra agent", file=sys.stderr)
+        raise SystemExit(1) from None
+    return AgentConfig.from_env(code_only=True)
+
+
+def run_smart_agent(task_description: str, force_agent: str | None = None):
+    if force_agent == "gui" or (
+        not force_agent and SmartRouter.classify(task_description)[0] == "gui"
+    ):
+        # A desktop request can be identified before reading any model configuration.
+        return _execute(SmartRouter(config=AgentConfig()), task_description, force_agent)
+    config = _config()
+    readiness = run_doctor(config, code_only=True)
+    if readiness["failed"]:
+        print_doctor_result(readiness)
+        raise SystemExit(1)
+    router = SmartRouter(config=config, approve=confirm_tool)
+    return _execute(router, task_description, force_agent)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="argus",
+        description="Argus 双 Agent 任务路由与代码助手",
+        allow_abbrev=False,
+        epilog='示例  argus --task "分析 7、12、5 的均值" --force code',
     )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--inspect", metavar="FILE", help="读取文件、目录或标准输入，默认返回 JSON")
-    mode.add_argument("--doctor", action="store_true", help="运行内置小例子，检查工具是否正常")
+    mode.add_argument("--task", metavar="TASK", help="交给 Smart Router 分派的任务")
+    mode.add_argument("--route", metavar="TASK", help="离线查看规则给出的路由建议")
+    mode.add_argument("--demo", action="store_true", help="用模拟回复演示工具调用与结果回传")
+    mode.add_argument("--doctor", action="store_true", help="检查代码模型配置与依赖，不请求模型")
+    mode.add_argument("--inspect", metavar="FILE", help="兼容旧版 Markdown 检查命令")
+    parser.add_argument("--force", choices=("code", "gui"), help="指定任务类型，命令行仅执行 code")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
-    parser.add_argument("--strict", action="store_true", help="发现问题时返回退出码 1")
-    parser.add_argument(
-        "--format",
-        choices=("text", "json", "markdown"),
-        help="选择文字、JSON 或 Markdown 表格",
-    )
     return parser
 
 
-def emit(message: str):
-    try:
-        print(message)
-    except UnicodeEncodeError:
-        sys.stdout.buffer.write((message + "\n").encode("utf-8"))
+def run_cli(argv: list[str] | None = None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Preserve positional Markdown paths, stdin and the legacy --inspect options.
+    agent_options = {
+        "--task",
+        "--route",
+        "--demo",
+        "--doctor",
+        "--force",
+        "--version",
+        "--help",
+        "-h",
+    }
+    if argv and not any(arg.split("=", 1)[0] in agent_options for arg in argv):
+        from argus.inspect_cli import main as inspect_main
+
+        return inspect_main(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.force and args.task is None:
+        parser.error("--force 需要指定 --task")
+    if args.task is not None:
+        if not args.task.strip():
+            parser.error("请提供任务描述")
+        return run_smart_agent(args.task, args.force)
+    if args.route is not None:
+        if not args.route.strip():
+            parser.error("请提供任务描述")
+        agent, score = SmartRouter.classify(args.route)
+        print(json.dumps({"agent": agent, "confidence": round(score, 2)}))
+    elif args.demo:
+        from argus.demo import make_demo
+
+        router, task = make_demo()
+        print(f"[离线示例] {task}")
+        _execute(router, task, None)
+    elif args.doctor:
+        result = run_doctor(_config(), code_only=True)
+        print_doctor_result(result)
+        if result["failed"]:
+            raise SystemExit(1)
+    else:
+        parser.print_help()
 
 
 def main(argv: list[str] | None = None):
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    if args.file is not None and (args.inspect is not None or args.doctor):
-        parser.error("choose FILE, --inspect FILE, or --doctor")
-    filename = args.file if args.file is not None else args.inspect
-    if filename is None:
-        if args.strict or args.format is not None:
-            parser.error("--strict and --format require input")
-        if args.doctor:
-            blocks, issues = inspect(["~~~text", "sample", "~~~"])
-            ok = blocks == [Block("text", 1, 1)] and not issues
-            print(json.dumps({"ok": ok, "version": __version__}))
-            if not ok:
-                raise SystemExit(1)
-        else:
-            parser.print_help()
-        return
-
-    output_format = args.format or ("text" if args.file is not None else "json")
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
     try:
-        if filename == "-":
-            if hasattr(sys.stdin, "reconfigure"):
-                sys.stdin.reconfigure(encoding="utf-8", errors="strict")
-            source = nullcontext(sys.stdin)
-        else:
-            path = Path(filename)
-            if path.is_dir():
-                if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
-                    parser.error("请选择实际目录，跳过目录链接。")
-                report = scan(path)
-                emit(report.format(output_format))
-                if report.errors:
-                    raise SystemExit(2)
-                if args.strict and report.summary["issues"]:
-                    raise SystemExit(1)
-                return
-            if not path.is_file():
-                parser.error("请输入可读取的 Markdown 文件、目录或 -")
-            source = path.open(encoding="utf-8")
-        with source as lines:
-            blocks, issues = inspect(lines)
-    except (OSError, UnicodeError) as exc:
-        parser.error(str(exc))
-
-    if output_format == "text":
-        emit(explain(blocks, issues))
-    elif output_format == "markdown":
-        print(markdown(blocks, issues if args.strict else []))
-    else:
-        result = {"count": len(blocks), "blocks": [b.public() for b in blocks]}
-        if args.strict:
-            result["issues"] = [asdict(f) for f in issues]
-        print(json.dumps(result))
-    if args.strict and issues:
-        raise SystemExit(1)
+        return run_cli(argv)
+    except KeyboardInterrupt:
+        print("任务已中断", file=sys.stderr)
+        raise SystemExit(130) from None
