@@ -6,6 +6,7 @@ import queue
 import re
 import time
 
+from argus.agents.completion import completion_issue
 from argus.config import AgentConfig, model_id
 
 GUI_KEYWORDS = (
@@ -149,7 +150,10 @@ class SmartRouter:
                 ],
                 temperature=0.3,
             )
-            answer = response.choices[0].message.content.strip()
+            choice = response.choices[0]
+            if completion_issue(choice) or getattr(choice.message, "tool_calls", None):
+                return "unknown", 0.0
+            answer = choice.message.content.strip()
             match = re.fullmatch(r"(GUI|CODE)\s*[:：]\s*(0(?:\.\d+)?|1(?:\.0+)?)", answer, re.I)
             if match:
                 return match[1].lower(), float(match[2])

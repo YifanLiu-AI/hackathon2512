@@ -7,6 +7,7 @@ import queue
 from queue import Queue
 
 from argus.agents.agent_memory import MemoryManager
+from argus.agents.completion import completion_issue
 from argus.config import AgentConfig, model_id
 from argus.tools.tools_registry import ToolsRegistry
 
@@ -81,19 +82,16 @@ class CodeAgent:
         if completion is None:
             from litellm import completion
 
-        return (
-            completion(
-                model=model_id(self.model),
-                api_base=self.api_base or None,
-                api_key=self.api_key,
-                messages=self.memory.get_context(),
-                tools=self.tools_registry.get_function_schemas(),
-                tool_choice="auto",
-                stream=False,
-            )
-            .choices[0]
-            .message
+        response = completion(
+            model=model_id(self.model),
+            api_base=self.api_base or None,
+            api_key=self.api_key,
+            messages=self.memory.get_context(),
+            tools=self.tools_registry.get_function_schemas(),
+            tool_choice="auto",
+            stream=False,
         )
+        return response.choices[0]
 
     def _invoke(self, name: str, raw):
         try:
@@ -153,9 +151,13 @@ class CodeAgent:
             for _ in range(self.max_iterations):
                 if self._check_stop(message_from_client):
                     return "任务已停止"
-                message = self._complete()
+                choice = self._complete()
                 if self._check_stop(message_from_client):
                     return "任务已停止"
+                issue = completion_issue(choice)
+                if issue:
+                    return f"任务失败，{issue}"
+                message = choice.message
                 content = message.content or ""
                 if content.strip():
                     self._send(message_to_client, "ai_content", content)

@@ -25,6 +25,7 @@ MODULES = (
     "agents/code_agent/agent.py",
     "agents/code_agent/code_parser.py",
     "agents/code_agent/default_prompt.py",
+    "agents/completion.py",
     "agents/gui_agent/__init__.py",
     "agents/gui_agent/action_parser.py",
     "agents/gui_agent/agent.py",

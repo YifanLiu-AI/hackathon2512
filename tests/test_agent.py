@@ -23,9 +23,9 @@ from argus.tools.tools_registry import ToolsRegistry
 CONFIG = AgentConfig(code_model="demo/test", code_api_key="synthetic-fixture")
 
 
-def reply(text, calls=()):
+def reply(text, calls=(), **metadata):
     msg = SimpleNamespace(content=text, tool_calls=calls)
-    return SimpleNamespace(choices=[SimpleNamespace(message=msg)])
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, **metadata)])
 
 
 def call(identifier="test-1", name="count", args='{"value": 7}'):
@@ -159,6 +159,18 @@ def test_model_id_compatibility_and_tie_breaker():
     assert "无法判定" in execute(router, "help")
 
 
+@pytest.mark.parametrize(
+    "prediction",
+    [
+        reply("CODE:0.8", finish_reason="length"),
+        reply("CODE:0.8", [call()], finish_reason="tool_calls"),
+    ],
+)
+def test_incomplete_prediction_cannot_route_a_task(prediction):
+    router = SmartRouter(config=CONFIG, completion_fn=lambda **_: prediction)
+    assert router.analyze_task("help") == ("unknown", 0.0)
+
+
 @pytest.mark.parametrize("first,task", [("gui", "点击按钮"), ("code", "统计 CSV")])
 def test_fallback_in_both_directions_with_connected_test_agents(first, task):
     primary, secondary = FakeAgent(["任务失败"]), FakeAgent(["任务完成"])
@@ -194,11 +206,16 @@ def test_human_feedback_changes_retry_task():
     assert code.tasks == ["计算总数", "统计 JSON"]
 
 
-def test_completion_receives_tools_and_a_paired_result():
-    agent, seen, invoked = make_agent(
+@pytest.mark.parametrize(
+    "replies",
+    [
         [reply("checking", [call()]), reply("7")],
-        approve=lambda *_: True,
-    )
+        [reply("checking", [call()], finish_reason="tool_calls"), reply("7", finish_reason="stop")],
+    ],
+    ids=["legacy", "with-reason"],
+)
+def test_completion_receives_tools_and_a_paired_result(replies):
+    agent, seen, invoked = make_agent(replies, approve=lambda *_: True)
     assert agent.task("count", queue.Queue(), queue.Queue()) == "任务完成"
     assert invoked == [7]
     assert seen[0]["tools"][0]["function"]["name"] == "count"
@@ -207,6 +224,39 @@ def test_completion_receives_tools_and_a_paired_result():
     assert result["role"] == "tool" and result["tool_call_id"] == "test-1"
     assert json.loads(result["content"])["count"] == 7
     assert agent.memory.get_function_stats() == {"count": 1}
+
+
+def test_cli_fails_when_final_answer_is_truncated(capsys):
+    agent, _, invoked = make_agent(
+        [reply("", [call()]), reply("先计算", finish_reason="length")],
+        approve=lambda *_: True,
+    )
+    router = SmartRouter(config=CONFIG, code_agent=agent)
+    with pytest.raises(SystemExit) as status:
+        runtime._execute(router, "统计总数", "code")
+    assert status.value.code == 1
+    output = capsys.readouterr().out
+    assert "截断" in output and "任务完成" not in output
+    assert invoked == [7]
+
+
+@pytest.mark.parametrize("reason", ["length", "max_tokens", "content_filter", "error"])
+def test_interrupted_response_never_requests_or_invokes_a_tool(reason):
+    agent, seen, invoked = make_agent(
+        [reply("checking", [call()], finish_reason=reason)],
+        approve=lambda *_: pytest.fail("incomplete call reached approval"),
+    )
+    result = agent.task("count", queue.Queue(), queue.Queue())
+    assert "任务失败" in result
+    assert not invoked and len(seen) == 1
+    assert agent.memory.get_function_stats() == {}
+
+
+def test_explicit_refusal_cannot_be_reported_as_completion():
+    response = reply("抱歉", finish_reason="stop")
+    response.choices[0].message.refusal = "无法回答"
+    agent, _, _ = make_agent([response])
+    assert "任务失败" in agent.task("count", queue.Queue(), queue.Queue())
 
 
 def test_no_approval_means_no_execution_or_followup():
@@ -248,6 +298,9 @@ def test_stopped_before_first_call():
     [
         ([RuntimeError("synthetic-fixture")], 30),
         ([reply("The task is impossible.")], 30),
+        ([reply("先计算", finish_reason="tool_calls")], 30),
+        ([reply("部分回答", finish_reason="content_filter")], 30),
+        ([reply("", finish_reason="stop")], 30),
         ([reply("", [call(args="{")]), reply("done")], 30),
         ([reply("", [call(name="unknown")]), reply("done")], 30),
         ([reply("", [call()])], 1),

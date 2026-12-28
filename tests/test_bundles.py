@@ -38,6 +38,7 @@ def test_rebuild_matches_and_cli_runs_without_dependencies(tmp_path):
         assert {
             "src/argus/agents/smart_router.py",
             "src/argus/agents/code_agent/agent.py",
+            "src/argus/agents/completion.py",
             "src/argus/agents/gui_agent/agent.py",
             "src/argus/agents/agent_memory/memory.py",
             "src/argus/tools/tools_registry.py",
