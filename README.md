@@ -4,11 +4,7 @@
 
 **用一句话交代任务，由 Argus 选择合适的助手，调用工具，再把结果交还给你。**
 
-[![CI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml)
-[![Windows CLI](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml/badge.svg)](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-306998)](pyproject.toml)
-[![uv](https://img.shields.io/badge/uv-locked-6842ec)](uv.lock)
-[![MIT](https://img.shields.io/badge/license-MIT-087f73)](LICENSE)
+[`CI`](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/ci.yml)  [`Windows CLI`](https://github.com/YifanLiu-AI/hackathon2512/actions/workflows/build-exe.yml)  [`Python 3.10+`](pyproject.toml)  [`uv`](uv.lock)  [`MIT`](LICENSE)
 
 [快速体验](#快速体验) · [接入模型](#接入模型) · [工作原理](#工作原理) · [复现与测试](docs/REPRODUCE.md)
 
